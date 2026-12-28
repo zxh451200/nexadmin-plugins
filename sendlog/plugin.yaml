@@ -1,0 +1,21 @@
+id: sendlog
+name: 发送日志
+version: 1.0.0
+description: 记录短信 / 邮件 / 机器人投递结果、场景、耗时与失败原因；收件人脱敏，不存正文与验证码。
+author: NexAdmin
+edition: free
+requires_nexadmin: ">=0.2.0"
+migration_target: platform
+menus:
+  - parent: /monitor
+    type: menu
+    title: plugin_sendlog.sendlog.menu
+    path: /monitor/send-log
+    component: plugins/sendlog/SendLogPage
+    perm: sendlog:list
+    icon: Send
+    sort: 70
+  - parent: sendlog:list
+    type: button
+    title: plugin_sendlog.sendlog.btn.delete
+    perm: sendlog:delete

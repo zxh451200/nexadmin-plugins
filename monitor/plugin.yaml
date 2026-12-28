@@ -1,0 +1,33 @@
+id: monitor
+name: 运维监控
+version: 1.0.0
+description: 服务器 / 缓存 / 接口监控与前端错误上报：CPU、内存、磁盘、Redis 命中率、QPS、慢 SQL 与历史趋势；仅平台调用方可见。
+author: NexAdmin
+edition: free
+requires_nexadmin: ">=0.2.0"
+migration_target: platform
+menus:
+  - parent: /monitor
+    type: menu
+    title: plugin_monitor.serverMonitor.menu
+    path: /monitor/server
+    component: plugins/monitor/server-monitor/ServerMonitorPage
+    perm: monitor:serverList
+    icon: Cpu
+    sort: 40
+  - parent: /monitor
+    type: menu
+    title: plugin_monitor.cacheMonitor.menu
+    path: /monitor/cache
+    component: plugins/monitor/cache-monitor/CacheMonitorPage
+    perm: monitor:cacheList
+    icon: Database
+    sort: 50
+  - parent: /monitor
+    type: menu
+    title: plugin_monitor.apiMonitor.menu
+    path: /monitor/api
+    component: plugins/monitor/api-monitor/ApiMonitorPage
+    perm: monitor:apiList
+    icon: Gauge
+    sort: 60

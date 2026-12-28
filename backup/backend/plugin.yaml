@@ -1,0 +1,25 @@
+id: backup
+name: 数据备份
+version: 1.0.0
+description: 超管手动 / 定时数据库备份、保留策略、异地对象存储与下载；恢复走 nexadmin-server restore 命令。
+author: NexAdmin
+edition: free
+requires_nexadmin: ">=0.2.0"
+migration_target: platform
+menus:
+  - parent: /system
+    type: menu
+    title: plugin_backup.backup.menu
+    path: /system/backup
+    component: plugins/backup/BackupPage
+    perm: backup:list
+    icon: DatabaseBackup
+    sort: 140
+  - parent: backup:list
+    type: button
+    title: plugin_backup.backup.btn.edit
+    perm: backup:edit
+  - parent: backup:list
+    type: button
+    title: plugin_backup.backup.btn.download
+    perm: backup:download
