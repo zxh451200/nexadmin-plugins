@@ -32,6 +32,7 @@ func RegisterModule(r *gin.RouterGroup, d *core.Deps) {
 	h := &Handler{svc: svc, log: d.Log}
 	rl := middleware.RateLimitRule(d.Cache, d.Log, d.Config.RateLimit, "client_error", middleware.ByIP())
 	d.Public.POST("/client-errors", rl, h.Report)
+	d.Public.POST("/plugins/monitor/client-errors", rl, h.Report)
 	r.GET("/monitor/client-errors", core.Perm(PermList), h.List)
 
 	stop := make(chan struct{})
