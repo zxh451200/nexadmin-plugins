@@ -41,6 +41,9 @@ func (m *module) Start(_ context.Context, d *core.Deps) error {
 	ctenant.SetTableName("plg_tenant")
 	svc := newService(d)
 	ctenant.SetSource(svc)
+	if err := migrateLegacy(d.DB); err != nil {
+		return err
+	}
 	return seedPackages(d.DB)
 }
 

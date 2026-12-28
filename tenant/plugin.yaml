@@ -1,6 +1,6 @@
 id: tenant
 name: 租户与套餐
-version: 1.0.0
+version: 1.1.0
 description: 多租户运营：租户与套餐、额度与到期控制、域名绑定、用量统计与租户自助资料；不安装则框架按单租户运行。
 author: NexAdmin
 edition: free
