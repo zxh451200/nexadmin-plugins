@@ -1,0 +1,30 @@
+id: sso
+name: 单点登录服务
+version: 1.0.0
+description: 让本站作为 OIDC Provider 向下游应用提供统一登录：应用管理、密钥轮换、授权确认、应用中心与组织用户同步。
+author: NexAdmin
+edition: free
+requires_nexadmin: ">=0.2.0"
+migration_target: platform
+menus:
+  - parent: /system
+    type: menu
+    title: plugin_sso.sso.settingsTitle
+    path: /system/sso-apps
+    component: plugins/sso/SsoAppsPage
+    perm: sso:list
+    icon: AppWindow
+    sort: 110
+    hidden: true
+  - parent: sso:list
+    type: button
+    title: plugin_sso.sso.edit
+    perm: sso:edit
+  - parent: /
+    type: menu
+    title: plugin_sso.sso.portal.menu
+    path: /portal
+    component: plugins/sso/PortalPage
+    perm: sso:portal
+    icon: LayoutGrid
+    sort: 15
