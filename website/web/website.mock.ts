@@ -1,6 +1,7 @@
 import { defineMock, mockError } from '@/framework/request/mock'
+import { createMockJob } from '@/framework/modules/exportcenter/exportcenter.mock'
 import type { EntitySchema } from '@/framework/components/i18n'
-import type { FeatureItem, NavItem, SitePage, SitePost, SiteSettings } from './api'
+import type { AnalyticsData, FeatureItem, MessageStatus, NavItem, PostCategory, PostTag, ProductCategoryNode, SiteMessage, SitePage, SitePost, SiteProduct, SiteSettings, SuggestedProduct } from './api'
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString()
 const id = (n: number) => String(8100000000000000000n + BigInt(n))
@@ -10,6 +11,15 @@ const settings: SiteSettings = {
   siteName: 'NexAdmin',
   siteDesc: '以源码交付的后台管理框架：后端 Gin + GORM，前端 React + shadcn/ui，生产构建为单一二进制。',
   logoUrl: '',
+  faviconUrl: '',
+  ogImageUrl: '',
+  headCode: '',
+  siteOrigin: '',
+  titleSuffix: '',
+  heroImageUrl: '',
+  heroImageDarkUrl: '',
+  robotsTxt: '',
+  homeSlug: '',
   homeTitle: '为生产级后台系统\n而生的全栈框架',
   homeSubtitle: '多租户、RBAC、开放平台与插件体系，出厂即备。每一项能力都以源码交付——可读、可改、可升级。',
   homeCtaLabel: '开始使用',
@@ -24,14 +34,33 @@ const settings: SiteSettings = {
   icp: '',
   footerNote: '框架区源码以 MIT 许可开源；业务与插件代码归各自作者。',
   marketEnabled: true,
+  purchaseEnabled: false,
+  offices: [
+    { name: '深圳总部', address: '南山区科技园 · 研发楼 A 座 12 层', lng: 113.94653, lat: 22.54621 },
+    { name: '上海办事处', address: '徐汇区漕河泾开发区 · 创新中心 B 座 8 层', lng: 121.39868, lat: 31.16859 },
+  ],
+  messageNotifyEmail: true,
+  messageRecipientEmail: '',
+  chatEnabled: true,
+  contactConsent: false,
+  contactConsentUrl: '',
+  establishedYear: 2012,
+  staffCount: '500+',
+  annualRevenue: 'US$50M - US$100M',
+  mainMarkets: '欧洲、北美、东南亚',
+  responseTime: '≤4h',
   i18nJson: '',
+  theme: '',
+  defaultLang: '',
+  defaultCurrency: '',
+  currencyRates: '',
   updatedAt: ago(60 * 24),
 }
 
 let navs: NavItem[] = [
-  { id: id(1), parentId: '0', label: '能力', href: '#features', sort: 10, enabled: true, i18nJson: '' },
-  { id: id(2), parentId: '0', label: '动态', href: '/news', sort: 20, enabled: true, i18nJson: '' },
-  { id: id(3), parentId: '0', label: '关于', href: '/p/about', sort: 30, enabled: true, i18nJson: '' },
+  { id: id(1), parentId: '0', label: '能力', description: '', href: '#features', position: 'header', sort: 10, enabled: true, i18nJson: '' },
+  { id: id(2), parentId: '0', label: '新闻', description: '', href: '/news', position: 'header', sort: 20, enabled: true, i18nJson: '' },
+  { id: id(3), parentId: '0', label: '关于', description: '', href: '/p/about', position: 'header', sort: 30, enabled: true, i18nJson: '' },
 ]
 
 let features: FeatureItem[] = [
@@ -48,10 +77,11 @@ let features: FeatureItem[] = [
 let pages: SitePage[] = [
   {
     id: id(1), slug: 'about', title: '关于 NexAdmin', published: true,
-    seoDesc: 'NexAdmin 是以源码交付的后台管理框架。',
+    seoTitle: '', seoDesc: 'NexAdmin 是以源码交付的后台管理框架。',
     content: '<p>NexAdmin 是一个以源码交付的后台管理框架：后端 Gin + GORM，前端 React + shadcn/ui。</p>',
     i18nJson: '',
     publishedJson: '',
+    ogImage: '', noindex: false, sort: 0,
     updatedAt: ago(60 * 26),
   },
 ]
@@ -61,6 +91,10 @@ let posts: SitePost[] = [
     id: id(1), slug: 'hello-nexadmin', title: 'NexAdmin 上线：以源码交付的后台管理框架', published: true,
     coverUrl: '', summary: '后端 Gin + GORM、前端 React + shadcn/ui，生产构建为单一二进制。',
     seoDesc: 'NexAdmin：以源码交付的后台管理框架，Gin + GORM + React，生产环境单二进制部署。',
+    seoTitle: '', seoKeywords: '后台框架,源码交付',
+    // 新闻行内嵌的栏目/标签副本 postCount 恒为 0：后端 Preload 出来的也是 0，计数只在各自清单接口里回填
+    categories: [{ id: id(701), title: '产品动态', slug: 'product', sort: 0, i18nJson: '', postCount: 0 }],
+    tags: [{ id: id(901), name: '源码交付', slug: '源码交付', postCount: 0 }],
     content: '<p>十分钟上手：构建、启动、打开 <code>/setup</code> 向导四步完成初始化。</p>',
     publishedAt: ago(60 * 24 * 3),
     i18nJson: JSON.stringify({
@@ -70,14 +104,182 @@ let posts: SitePost[] = [
         content: '<p>Ten minutes to start: build, run, and finish the four-step wizard at <code>/setup</code>.</p>',
       },
     }),
-    publishedJson: '', updatedAt: ago(60 * 24 * 3),
+    publishedJson: '', noindex: false,
+    views: 128, pinned: true, author: '市场部',
+    updatedAt: ago(60 * 24 * 3),
   },
   {
     id: id(2), slug: 'website-plugin', title: '官网插件发布：企业官网即插即用', published: true,
     coverUrl: '', summary: '匿名公开官网（服务端渲染、SEO 友好）+ 后台内容管理。',
     seoDesc: '官网插件：服务端渲染、SEO 友好的企业官网，后台可管设置、导航、页面与新闻。',
+    seoTitle: '', seoKeywords: '',
+    categories: [{ id: id(702), title: '插件发布', slug: 'plugins', sort: 0, i18nJson: '', postCount: 0 }, { id: id(701), title: '产品动态', slug: 'product', sort: 0, i18nJson: '', postCount: 0 }],
+    tags: [{ id: id(901), name: '源码交付', slug: '源码交付', postCount: 0 }, { id: id(902), name: 'release', slug: 'release', postCount: 0 }],
     content: '<p>你正在浏览的页面，就是它的默认模板。</p>',
-    publishedAt: ago(60 * 24), i18nJson: '', publishedJson: '', updatedAt: ago(60 * 24),
+    publishedAt: ago(60 * 24), i18nJson: '', publishedJson: '', noindex: false,
+    views: 64, pinned: false, author: '',
+    updatedAt: ago(60 * 24),
+  },
+]
+
+// 新新闻的号段同样要和种子的 401/402 分开：按条数让号，第三条会正好撞上种子的 402。
+let nextPostId = 450
+
+// ---- 新闻版本历史 ----
+// mock 是第二份契约：守卫与发号规则对齐后端 service.go 的 archivePostVersion——
+// 正文没变不重复存（后端比 sha256，这里比字符串，语义同一）、版本号 = 现有最大+1、
+// 超限滚动丢弃（保留最近 50）。后端规则变了必须同步改这里，否则 dev 点回滚当场穿帮。
+interface MockPostVersion {
+  version: number
+  title: string
+  summary: string
+  coverUrl: string
+  content: string
+  i18nJson: string
+  seoTitle: string
+  seoDesc: string
+  noindex: boolean
+  published: boolean
+  publishedAt: string | null
+  createdBy: string
+  createdAt: string
+}
+const MAX_POST_VERSIONS = 50
+const postVersions: Record<string, MockPostVersion[]> = {
+  // 给种子新闻留一条旧快照，页面上的「版本历史」在 mock 下也不是永远空态。
+  [id(1)]: [{
+    version: 1, title: 'NexAdmin 上线（初稿）', summary: '（初稿摘要）', coverUrl: '',
+    content: '<p>初版正文：十分钟上手。</p>', i18nJson: '', seoTitle: '', seoDesc: '',
+    noindex: false, published: false, publishedAt: null, createdBy: '演示编辑', createdAt: ago(60 * 48),
+  }],
+}
+// 剥标签数纯文本字符数：与后端 plainFromHTML + rune 数同口径的粗对齐（mock 不引后端实现）。
+const versionWords = (s: string) =>
+  s.replace(/<[^>]*>/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"').replace(/&#39;/g, "'").split(/\s+/).filter(Boolean).join(' ').length
+function archivePostVersion(prev: SitePost, newContent: string) {
+  const list = postVersions[prev.id] ?? []
+  if (prev.content === newContent) return
+  const next = list.reduce((m, v) => Math.max(m, v.version), 0) + 1
+  list.push({
+    version: next, title: prev.title, summary: prev.summary, coverUrl: prev.coverUrl,
+    content: prev.content, i18nJson: prev.i18nJson, seoTitle: prev.seoTitle, seoDesc: prev.seoDesc,
+    noindex: prev.noindex, published: prev.published, publishedAt: prev.publishedAt ?? null,
+    createdBy: '演示编辑', createdAt: new Date().toISOString(),
+  })
+  postVersions[prev.id] = list.slice(-MAX_POST_VERSIONS)
+}
+
+// 新闻分类（栏目）：mock 里只有两条种子；新建走 POST /categories（见下方路由）。
+// 行上的 postCount 恒为 0，GET /categories 查询时按新闻真实算，与后端 gorm:"-" 同一口径。
+let categories: PostCategory[] = [
+  { id: id(701), title: '产品动态', slug: 'product', sort: 0, i18nJson: '', postCount: 0 },
+  { id: id(702), title: '插件发布', slug: 'plugins', sort: 1, i18nJson: '', postCount: 0 },
+]
+// 新闻标签：名字是身份，slug 只是 URL 标识；同样由 GET 回填 postCount。
+let tags: PostTag[] = [
+  { id: id(901), name: '源码交付', slug: '源码交付', postCount: 0 },
+  { id: id(902), name: 'release', slug: 'release', postCount: 0 },
+]
+// 与后端 service.go 的 SaveCategory 对齐：同一个 slug 规则，否则 mock 会存出一个打不开的 /news/
+const slugReg = /^[a-z0-9][a-z0-9-]{0,63}$/
+function checkCategory(title: string, slug: string) {
+  if (!slugReg.test(slug)) mockError(400, 'slug 只能是小写字母、数字与连字符，长度 1-64')
+  if (!title) mockError(400, '分类标题必填')
+}
+// 新分类的号段要和种子的 701/702 分开：按已有条数让号会让第一条新建正好撞上 702，
+// 两行同 key 后新行沿用旧行的行内状态，看着像点一下多造了一条。
+let nextCategoryId = 800
+// 标签同理：种子占 901+，新建走 950 起的独立号段。
+let nextTagId = 950
+
+/** 与后端 taxonomy.go 的 asciiSlug 同口径：拉丁名压成小写连字符，非拉丁字符压成单个连字符。 */
+function asciiSlug(s: string): string {
+  let out = ''
+  let prevDash = false
+  for (const r of s.toLowerCase()) {
+    if (/[a-z0-9]/.test(r)) {
+      out += r
+      prevDash = false
+    } else if (!prevDash && out) {
+      out += '-'
+      prevDash = true
+    }
+  }
+  return out.replace(/-$/, '')
+}
+
+/** tagSlugOf：压不出拉丁名的中文名直接用原名，浏览器百分号编码后照样能分享（同后端）。 */
+const tagSlugOf = (name: string) => asciiSlug(name) || name
+
+/** normalizeTagName：折叠空白 + 按字符限长，与后端同名函数一致（列宽 64）。 */
+const normalizeTagName = (s: string) => s.trim().replace(/\s+/g, ' ').slice(0, 64)
+
+/** 同名 slug 让号：foo → foo-2，否则「Foo Bar」与「foo-bar」会撞唯一索引（同后端）。 */
+function uniqueTagSlug(base: string): string {
+  let slug = base
+  for (let n = 2; tags.some((t) => t.slug === slug); n++) slug = `${base}-${n}`
+  return slug
+}
+
+/** 上限与文案都和后端一致（maxTagsPerPost / website.tag_too_many），且要在建标签之前挡住。 */
+const maxTagsPerPost = 20
+function checkTagLimit(names: unknown) {
+  if (Array.isArray(names) && names.length > maxTagsPerPost) mockError(400, `一篇新闻最多 ${maxTagsPerPost} 个标签`)
+}
+
+/** 与后端 resolveTagsTx 一致：按名字（忽略大小写）找或建，顺序同输入、按名字去重。 */
+function resolveTags(names: unknown[]): PostTag[] {
+  const out: PostTag[] = []
+  const seen = new Set<string>()
+  for (const raw of names) {
+    const name = normalizeTagName(String(raw ?? ''))
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    let row = tags.find((t) => t.name.toLowerCase() === key)
+    if (!row) {
+      row = { id: id(nextTagId++), name, slug: uniqueTagSlug(tagSlugOf(name)), postCount: 0 }
+      tags = [...tags, row]
+    }
+    out.push(row)
+  }
+  return out
+}
+
+/** postCount 是查询时算出来的：写死就和新闻种子对不上。 */
+function decorate<T extends { id: string }>(rows: T[], pick: (p: SitePost) => T[] | undefined): T[] {
+  const counts = new Map<string, number>()
+  for (const p of posts) for (const r of pick(p) ?? []) counts.set(r.id, (counts.get(r.id) ?? 0) + 1)
+  return rows.map((r) => ({ ...r, postCount: counts.get(r.id) ?? 0 }))
+}
+
+// 后台留言收件箱：三态各留几条，未读/已读/已处理的界面都能在 mock 模式里看到。
+let messages: SiteMessage[] = [
+  {
+    id: id(501), name: '张先生', email: 'zhang@example.com', phone: '13800000000',
+    content: '我们公司想用这套框架做内部后台，想确认二次开发的报价和交付周期，方便的话请回个电话。',
+    ip: '203.0.113.24', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', status: 'new',
+    createdAt: ago(35), updatedAt: ago(35),
+  },
+  {
+    id: id(502), name: 'Nora', email: 'nora@studio.io', phone: '',
+    content: 'Does the source delivery include the plugin SDK and the license server?',
+    ip: '198.51.100.7', ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', status: 'new',
+    createdAt: ago(180), updatedAt: ago(180),
+  },
+  {
+    id: id(503), name: '李女士', email: 'li@vendor.cn', phone: '13900000000',
+    content: '咨询一下多租户隔离的实现方式，我们有两个子公司要共用一套系统。',
+    ip: '203.0.113.51', ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)', status: 'read',
+    createdAt: ago(60 * 20), updatedAt: ago(60 * 19),
+  },
+  {
+    id: id(504), name: '王工', email: 'wang@dev.team', phone: '',
+    content: '官网插件的留言表能不能加自定义字段？',
+    ip: '192.0.2.10', ua: 'Mozilla/5.0 (X11; Linux x86_64)', status: 'handled',
+    createdAt: ago(60 * 40), updatedAt: ago(60 * 39),
   },
 ]
 
@@ -137,6 +339,11 @@ const mockSchemas: Record<string, EntitySchema> = {
       { key: 'description', labelKey: 'plugin_website.fields.featureDesc', widget: 'textarea', max: 500, rows: 3 },
     ],
   },
+  category: {
+    entity: 'category',
+    publishable: false,
+    translatable: [{ key: 'title', labelKey: 'plugin_website.post.categoryTitle', widget: 'text', max: 0 }],
+  },
   page: {
     entity: 'page',
     publishable: true,
@@ -155,6 +362,93 @@ const mockSchemas: Record<string, EntitySchema> = {
       { key: 'content', labelKey: 'plugin_website.fields.content', widget: 'rich' },
     ],
   },
+  product: {
+    entity: 'product',
+    publishable: true,
+    translatable: [
+      { key: 'title', labelKey: 'plugin_website.fields.postTitle', widget: 'text', max: 200 },
+      { key: 'keywords', labelKey: 'plugin_website.fields.productKeywords', widget: 'text', max: 300 },
+      { key: 'summary', labelKey: 'plugin_website.fields.summary', widget: 'textarea', max: 500, rows: 2 },
+      { key: 'content', labelKey: 'plugin_website.fields.content', widget: 'rich' },
+    ],
+  },
+}
+
+const machineTranslate = (text: string, to: string, format: string) =>
+  format === 'html'
+    ? text.replace(/(^|>)([^<>]+)(?=<|$)/g, (m, lead: string, seg: string) => (seg.trim() ? `${lead}[${to}] ${seg}` : m))
+    : `[${to}] ${text}`
+
+function aiEnabled(): boolean {
+  try {
+    const raw = localStorage.getItem('mock-settings')
+    return !raw || JSON.parse(raw)?.ai?.enabled !== false
+  } catch {
+    return true
+  }
+}
+
+const maxBatchItems = 50
+
+// ---- 产品中心 ----
+// 行内嵌的类目副本 productCount 恒为 0（对齐新闻 mock 的注释口径），计数只在清单接口回填。
+let productCategories: ProductCategoryNode[] = [
+  { id: id(801), parentId: '0', title: '工业设备', slug: 'industrial', sort: 10, i18nJson: '', productCount: 0 },
+  { id: id(802), parentId: id(801), title: '水泵', slug: 'pumps', sort: 10, i18nJson: '', productCount: 0 },
+  { id: id(803), parentId: '0', title: '备用电源', slug: 'power', sort: 20, i18nJson: '', productCount: 0 },
+]
+
+let products: SiteProduct[] = [
+  {
+    id: id(601), slug: 'industrial-water-pump', title: '工业离心水泵（不锈钢泵体）',
+    keywords: 'water pump centrifugal stainless', summary: '大流量工业离心水泵，304 不锈钢泵体，支持定制。',
+    seoTitle: '', seoDesc: 'Industrial centrifugal water pump, 304 stainless steel body, OEM available.',
+    seoKeywords: 'water pump', content: '<p>大流量、高扬程，支持 OEM 定制与批量询价。</p>',
+    noindex: false, coverUrl: '', imagesJson: '', videoUrl: '',
+    priceMin: 120, priceMax: 260, currency: 'USD', priceUnit: 'piece', moq: 10, leadTimeDays: 15, port: 'Shanghai', paymentTerms: 'T/T, L/C', freightAmount: 0,
+    specsJson: JSON.stringify([{ label: 'Brand Name', value: 'NexFlow' }, { label: 'Place of Origin', value: 'China' }]),
+      status: 'online',
+      categories: [{ id: id(802), parentId: id(801), title: '水泵', slug: 'pumps', sort: 10, i18nJson: '', productCount: 0 }],
+    i18nJson: JSON.stringify({
+      'en-US': {
+        title: 'Industrial Centrifugal Water Pump (Stainless Steel)',
+        keywords: 'water pump centrifugal stainless',
+        summary: 'High-flow industrial centrifugal pump with 304 stainless steel body, OEM available.',
+        content: '<p>High flow and head, OEM and bulk inquiries welcome.</p>',
+      },
+    }),
+    publishedJson: '', views: 32, author: '外贸部', updatedAt: ago(60 * 24),
+  },
+  {
+    id: id(602), slug: 'portable-power-station', title: '便携式户外电源 1000W',
+    keywords: 'power station portable', summary: '1000Wh 磷酸铁锂户外电源，支持太阳能充电。',
+    seoTitle: '', seoDesc: '1000Wh LiFePO4 portable power station with solar charging.',
+    seoKeywords: '', content: '<p>露营、应急备电两相宜，支持太阳能板直充。</p>',
+    noindex: false, coverUrl: '', imagesJson: '', videoUrl: '',
+    priceMin: 0, priceMax: 0, currency: 'USD', priceUnit: 'piece', moq: 5, leadTimeDays: 20, port: 'Shenzhen', paymentTerms: '', freightAmount: 0,
+    specsJson: '', status: 'draft',
+    categories: [{ id: id(803), parentId: '0', title: '备用电源', slug: 'power', sort: 20, i18nJson: '', productCount: 0 }],
+    i18nJson: '', publishedJson: '', views: 0, author: '', updatedAt: ago(60 * 3),
+  },
+]
+
+let nextProductId = 650
+let nextProductCategoryId = 860
+
+/** 类目子树 ID 集（含自身），删除校验与级联共用。 */
+const productCategorySubtree = (roots: string[]): Set<string> => {
+  const doomed = new Set(roots)
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const n of productCategories) {
+      if (!doomed.has(n.id) && doomed.has(n.parentId)) {
+        doomed.add(n.id)
+        grew = true
+      }
+    }
+  }
+  return doomed
 }
 
 defineMock([
@@ -163,7 +457,86 @@ defineMock([
     url: '/plugins/website/i18n/schema/:entity',
     handler: ({ params }) => mockSchemas[params.entity] ?? mockError(404, 'unknown entity'),
   },
+  {
+    method: 'POST',
+    url: '/plugins/website/i18n/translate/:entity',
+    handler: ({ params, body }) => {
+      if (!mockSchemas[params.entity]) mockError(404, 'unknown entity')
+      const texts = Array.isArray(body?.texts) ? body.texts : []
+      if (!texts.length || texts.length > maxBatchItems) mockError(400, 'bad request')
+      if (!aiEnabled()) mockError(503, 'Service temporarily unavailable')
+      const to = String(body?.to ?? '')
+      const format = String(body?.format ?? 'text')
+      return { entity: params.entity, texts: texts.map((x: unknown) => machineTranslate(String(x ?? ''), to, format)) }
+    },
+  },
   { method: 'GET', url: '/plugins/website/settings', handler: () => settings },
+  {
+    method: 'GET',
+    url: '/plugins/website/analytics',
+    handler: ({ query }): AnalyticsData => {
+      const requested = Number(query.days)
+      const days = requested === 14 || requested === 30 ? requested : 7
+      const trend = Array.from({ length: days }, (_, index) => {
+        const date = new Date(Date.now() - (days - index - 1) * 86_400_000).toISOString().slice(0, 10)
+        return { day: date, views: 120 + index * 13, sessions: 80 + index * 9, inquiries: 1 + (index % 5) }
+      })
+      return {
+        days,
+        views: trend.reduce((sum, point) => sum + point.views, 0),
+        sessions: trend.reduce((sum, point) => sum + point.sessions, 0),
+        inquiries: trend.reduce((sum, point) => sum + point.inquiries, 0),
+        realtime: 5,
+        bounceRate: 38.4,
+        avgDuration: 96,
+        trend,
+        topPaths: [{ path: '/products/portable-power', views: 320 }],
+        entryPages: [{ path: '/', views: 460 }],
+        referrers: [{ kind: 'search', host: 'google.com', sessions: 280 }],
+        refKindStats: [{ key: 'direct', sessions: 320 }, { key: 'search', sessions: 280 }],
+        browsers: [{ key: 'Chrome', sessions: 620 }, { key: 'Safari', sessions: 180 }],
+        oses: [{ key: 'Windows', sessions: 510 }, { key: 'macOS', sessions: 240 }],
+      }
+    },
+  },
+  {
+    // 主题清单：default 恒在最前；hasDemo 与后端注册表一致（演示内容插件带 seed）。
+    method: 'GET',
+    url: '/plugins/website/themes',
+    handler: () => ({
+      theme: settings.theme ?? '',
+      items: [
+        { id: 'default', label: '默认主题', version: '', hasDemo: false, active: (settings.theme ?? '') === '',
+          caps: ['friendLinks', 'currency', 'offices', 'market', 'features', 'faq'] },
+        { id: 'torkon', label: 'TORKON 工业工具', version: '1.0.0', hasDemo: true, active: settings.theme === 'torkon', caps: [] },
+        { id: 'auvex', label: 'AUVEX 数控机床', version: '1.0.0', hasDemo: true, active: settings.theme === 'auvex', caps: ['features'] },
+        { id: 'solaris', label: 'SOLARIS 储能系统', version: '1.0.0', hasDemo: true, active: settings.theme === 'solaris', caps: ['currency', 'offices', 'features', 'faq'] },
+      ],
+    }),
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/themes/:id/seed-demo',
+    handler: () => ({ settings: 0, navs: 0, features: 0, categories: 0, pages: 0, posts: 0, productCategories: 0, products: 0, skipped: 0 }),
+  },
+  {
+    // 与后端出厂值一致：图片 2MB + 位图四类、社交 12、友链 20、导航 3 级、单篇标签 20。
+    // 真机上图片大小这一项会跟着系统参数「上传限制」变。
+    method: 'GET',
+    url: '/plugins/website/limits',
+    handler: () => ({
+      media: {
+        maxMb: 2,
+        maxBytes: 2 * 1024 * 1024,
+        mimes: ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+        labels: ['PNG', 'JPEG', 'WebP', 'GIF'],
+      },
+      socialMax: 12,
+      friendMax: 20,
+      navMaxDepth: 3,
+      postTagsMax: 20,
+    }),
+  },
   {
     method: 'POST',
     url: '/plugins/website/media',
@@ -182,7 +555,7 @@ defineMock([
     method: 'POST',
     url: '/plugins/website/navs',
     handler: ({ body }) => {
-      const row: NavItem = { id: id(100 + navs.length), parentId: String(body.parentId ?? '0'), label: body.label, href: body.href, sort: body.sort ?? 0, enabled: !!body.enabled, i18nJson: body.i18nJson ?? '' }
+      const row: NavItem = { id: id(100 + navs.length), parentId: String(body.parentId ?? '0'), label: body.label, description: body.description ?? '', href: body.href, position: body.position ?? 'header', sort: body.sort ?? 0, enabled: !!body.enabled, i18nJson: body.i18nJson ?? '' }
       navs = [...navs, row]
       return row
     },
@@ -212,6 +585,28 @@ defineMock([
       row.sort = body.sort ?? 0
       row.enabled = !!body.enabled
       return row
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/plugins/website/navs',
+    handler: ({ query }) => {
+      const roots = String(query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+      // 与后端同口径：删一个节点连同它的整棵子树
+      const doomed = new Set(roots)
+      let grew = true
+      while (grew) {
+        grew = false
+        for (const n of navs) {
+          if (!doomed.has(n.id) && doomed.has(n.parentId)) {
+            doomed.add(n.id)
+            grew = true
+          }
+        }
+      }
+      const before = navs.length
+      navs = navs.filter((x) => !doomed.has(x.id))
+      return { deleted: before - navs.length }
     },
   },
   {
@@ -251,6 +646,16 @@ defineMock([
   },
   {
     method: 'DELETE',
+    url: '/plugins/website/features',
+    handler: ({ query }) => {
+      const ids = new Set(String(query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+      const before = features.length
+      features = features.filter((x) => !ids.has(x.id))
+      return { deleted: before - features.length }
+    },
+  },
+  {
+    method: 'DELETE',
     url: '/plugins/website/features/:id',
     handler: ({ params }) => {
       features = features.filter((x) => x.id !== params.id)
@@ -274,11 +679,31 @@ defineMock([
     handler: ({ body }) => {
       const row: SitePage = {
         id: id(300 + pages.length), slug: body.slug, title: body.title,
-        seoDesc: body.seoDesc ?? '', content: body.content ?? '', published: !!body.published,
-        i18nJson: body.i18nJson ?? '', publishedJson: body.publishedJson ?? '', updatedAt: new Date().toISOString(),
+        seoTitle: body.seoTitle ?? '', seoDesc: body.seoDesc ?? '', content: body.content ?? '', published: !!body.published,
+        i18nJson: body.i18nJson ?? '', publishedJson: body.publishedJson ?? '',
+        ogImage: body.ogImage ?? '', noindex: !!body.noindex, sort: body.sort ?? 0, updatedAt: new Date().toISOString(),
       }
       pages = [...pages, row]
       return row
+    },
+  },
+  {
+    // 字面量路由排在 PUT /pages/:id 之前，否则 status 会被当成 :id 吞掉
+    method: 'PUT',
+    url: '/plugins/website/pages/status',
+    handler: ({ body }) => {
+      const ids = new Set<string>((body.ids ?? []).map(String))
+      const status = String(body.status ?? '')
+      if (!ids.size || !['published', 'draft'].includes(status)) return mockError(400, 'bad request')
+      let updated = 0
+      for (const row of pages) {
+        if (ids.has(row.id) && row.published !== (status === 'published')) {
+          row.published = status === 'published'
+          row.updatedAt = new Date().toISOString()
+          updated++
+        }
+      }
+      return { updated }
     },
   },
   {
@@ -292,9 +717,136 @@ defineMock([
   },
   {
     method: 'DELETE',
+    url: '/plugins/website/pages',
+    handler: ({ query }) => {
+      const ids = new Set(String(query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+      const before = pages.length
+      pages = pages.filter((p) => !ids.has(p.id))
+      return { deleted: before - pages.length }
+    },
+  },
+  {
+    method: 'DELETE',
     url: '/plugins/website/pages/:id',
     handler: ({ params }) => {
       pages = pages.filter((x) => x.id !== params.id)
+      return { ok: true }
+    },
+  },
+  {
+    // 预览链接在 mock 下直接给页面地址：mock 站点没有发布闸门，点开就是内容
+    method: 'GET',
+    url: '/plugins/website/pages/:id/preview',
+    handler: ({ params }) => {
+      const row = pages.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      return { url: `/p/${row.slug}` }
+    },
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/pages/:id/copy',
+    handler: ({ params }) => {
+      const src = pages.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      let slug = `${src.slug}-copy`
+      for (let i = 2; pages.some((x) => x.slug === slug); i++) slug = `${src.slug}-copy-${i}`
+      const row: SitePage = {
+        id: id(300 + pages.length), slug, title: src.title, seoTitle: src.seoTitle, seoDesc: src.seoDesc, content: src.content,
+        published: false, i18nJson: src.i18nJson, publishedJson: '',
+        ogImage: src.ogImage, noindex: false, sort: 0, updatedAt: new Date().toISOString(),
+      }
+      pages = [...pages, row]
+      return row
+    },
+  },
+  {
+    method: 'GET',
+    url: '/plugins/website/categories',
+    handler: () => decorate([...categories].sort((a, b) => a.sort - b.sort || a.id.localeCompare(b.id)), (p) => p.categories),
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/categories',
+    handler: ({ body }) => {
+      const title = String(body.title ?? '').trim()
+      const slug = String(body.slug ?? '').trim()
+      checkCategory(title, slug)
+      const row: PostCategory = { id: id(nextCategoryId++), title, slug, sort: Number(body.sort ?? 0), i18nJson: String(body.i18nJson ?? ''), postCount: 0 }
+      categories = [...categories, row]
+      return row
+    },
+  },
+  {
+    method: 'PUT',
+    url: '/plugins/website/categories/:id',
+    handler: ({ params, body }) => {
+      const row = categories.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      const title = String(body.title ?? row.title).trim()
+      const slug = String(body.slug ?? row.slug).trim()
+      checkCategory(title, slug)
+      row.title = title
+      row.slug = slug
+      row.sort = Number(body.sort ?? row.sort)
+      row.i18nJson = String(body.i18nJson ?? row.i18nJson)
+      return row
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/plugins/website/categories/:id',
+    handler: ({ params }) => {
+      categories = categories.filter((x) => x.id !== params.id)
+      posts = posts.map((p) => ({ ...p, categories: (p.categories ?? []).filter((c) => c.id !== params.id) }))
+      return { ok: true }
+    },
+  },
+  {
+    // 标签清单：后端按名字排（标签没有人工 sort），带每个标签的新闻数
+    method: 'GET',
+    url: '/plugins/website/tags',
+    handler: () => decorate([...tags].sort((a, b) => a.name.localeCompare(b.name)), (p) => p.tags),
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/tags',
+    handler: ({ body }) => {
+      const name = normalizeTagName(String(body.name ?? ''))
+      if (!name) mockError(400, '标签需要名称')
+      const slug = String(body.slug ?? '').trim()
+      if (slug) {
+        if (!slugReg.test(slug)) mockError(400, 'slug 只能是小写字母、数字与连字符，长度 1-64')
+        if (tags.some((t) => t.slug === slug)) mockError(400, '这个标识已被占用，换一个')
+      }
+      const row: PostTag = { id: id(nextTagId++), name, slug: slug || uniqueTagSlug(tagSlugOf(name)), postCount: 0 }
+      tags = [...tags, row]
+      return row
+    },
+  },
+  {
+    method: 'PUT',
+    url: '/plugins/website/tags/:id',
+    handler: ({ body, params }) => {
+      const row = tags.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      const name = normalizeTagName(String(body.name ?? row.name))
+      if (!name) mockError(400, '标签需要名称')
+      const slug = String(body.slug ?? '').trim()
+      if (slug) {
+        if (!slugReg.test(slug)) mockError(400, 'slug 只能是小写字母、数字与连字符，长度 1-64')
+        if (tags.some((t) => t.slug === slug && t.id !== row.id)) mockError(400, '这个标识已被占用，换一个')
+        row.slug = slug
+      } else if (tagSlugOf(name) !== row.slug) {
+        // 与后端同口径：slug 留空才按新名字重新派生，界面改名时会回传原 slug 保住链接
+        row.slug = uniqueTagSlug(tagSlugOf(name))
+      }
+      row.name = name
+      return row
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/plugins/website/tags/:id',
+    handler: ({ params }) => {
+      tags = tags.filter((x) => x.id !== params.id)
+      posts = posts.map((p) => ({ ...p, tags: (p.tags ?? []).filter((t) => t.id !== params.id) }))
       return { ok: true }
     },
   },
@@ -304,21 +856,102 @@ defineMock([
     handler: ({ query }) => {
       const kw = String(query.keyword ?? '').trim().toLowerCase()
       let rows = posts.filter((p) => !kw || p.title.toLowerCase().includes(kw) || p.slug.includes(kw))
+      const scheduled = (p: SitePost) => p.published && !!p.publishedAt && new Date(p.publishedAt).getTime() > Date.now()
+      if (query.status === 'published') rows = rows.filter((p) => p.published && !scheduled(p))
+      if (query.status === 'scheduled') rows = rows.filter(scheduled)
+      if (query.status === 'draft') rows = rows.filter((p) => !p.published)
+      if (query.categoryId) rows = rows.filter((p) => (p.categories ?? []).some((c) => c.id === query.categoryId))
+      return paginate([...rows].reverse(), query)
+    },
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/posts/export-async',
+    handler: ({ query }) => {
+      const kw = String(query.keyword ?? '').trim().toLowerCase()
+      let rows = posts.filter((p) => !kw || p.title.toLowerCase().includes(kw) || p.slug.includes(kw))
       if (query.status === 'published') rows = rows.filter((p) => p.published)
       if (query.status === 'draft') rows = rows.filter((p) => !p.published)
-      return paginate([...rows].reverse(), query)
+      const lines = rows.map((p) => [p.title, p.slug, (p.categories ?? []).map((c) => c.title).join('、'), p.published ? '已发布' : '草稿', p.publishedAt ?? '', p.updatedAt].join(','))
+      const content = `\uFEFF标题,Slug,分类,状态,发布时间,更新时间\r\n${lines.join('\r\n')}\r\n`
+      const day = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+      const j = createMockJob('website.post-export', `posts-${day}.csv`, rows.length, content)
+      return { id: j.id, type: j.type, status: j.status }
+    },
+  },
+  {
+    method: 'PUT',
+    url: '/plugins/website/posts/status',
+    handler: ({ body }) => {
+      const ids = new Set<string>((body.ids ?? []).map(String))
+      const status = String(body.status ?? '')
+      if (!ids.size || !['published', 'draft'].includes(status)) return mockError(400, 'bad request')
+      let updated = 0
+      for (const row of posts) {
+        if (ids.has(row.id) && row.published !== (status === 'published')) {
+          row.published = status === 'published'
+          if (row.published && !row.publishedAt) row.publishedAt = new Date().toISOString()
+          row.updatedAt = new Date().toISOString()
+          updated++
+        }
+      }
+      return { updated }
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/plugins/website/posts',
+    handler: ({ query }) => {
+      const ids = new Set(String(query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+      const before = posts.length
+      posts = posts.filter((p) => !ids.has(p.id))
+      // 级联清版本：彻底删除不留孤儿快照（对齐后端 DeletePosts）
+      for (const key of ids) delete postVersions[key]
+      return { deleted: before - posts.length }
     },
   },
   {
     method: 'POST',
     url: '/plugins/website/posts',
     handler: ({ body }) => {
+      checkTagLimit(body.tags)
+      const now = new Date().toISOString()
+      const catIds: string[] = Array.isArray(body.categoryIds) ? body.categoryIds.map(String) : []
+      const row: SitePost = {
+        id: id(nextPostId++), slug: body.slug, title: body.title,
+        coverUrl: body.coverUrl ?? '', summary: body.summary ?? '', seoDesc: body.seoDesc ?? '',
+        seoTitle: body.seoTitle ?? '', seoKeywords: body.seoKeywords ?? '',
+        categories: categories.filter((c) => catIds.includes(c.id)),
+        tags: resolveTags(Array.isArray(body.tags) ? body.tags : []),
+        content: body.content ?? '',
+        published: !!body.published, publishedAt: body.published ? now : null, i18nJson: body.i18nJson ?? '',
+        publishedJson: body.publishedJson ?? '', noindex: !!body.noindex,
+        views: 0, pinned: !!body.pinned, author: body.author ?? '',
+        updatedAt: now,
+      }
+      posts = [...posts, row]
+      return row
+    },
+  },
+  {
+    method: 'GET',
+    url: '/plugins/website/posts/:id/preview',
+    handler: ({ params }) => {
+      const row = posts.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      return { url: `/news/${row.slug}` }
+    },
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/posts/:id/copy',
+    handler: ({ params }) => {
+      const src = posts.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      let slug = `${src.slug}-copy`
+      for (let i = 2; posts.some((x) => x.slug === slug); i++) slug = `${src.slug}-copy-${i}`
       const now = new Date().toISOString()
       const row: SitePost = {
-        id: id(400 + posts.length), slug: body.slug, title: body.title,
-        coverUrl: body.coverUrl ?? '', summary: body.summary ?? '', seoDesc: body.seoDesc ?? '', content: body.content ?? '',
-        published: !!body.published, publishedAt: body.published ? now : null, i18nJson: body.i18nJson ?? '',
-        publishedJson: body.publishedJson ?? '', updatedAt: now,
+        ...src, id: id(nextPostId++), slug, published: false, publishedAt: null,
+        publishedJson: '', updatedAt: now,
       }
       posts = [...posts, row]
       return row
@@ -329,9 +962,57 @@ defineMock([
     url: '/plugins/website/posts/:id',
     handler: ({ params, body }) => {
       const row = posts.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      checkTagLimit(body.tags)
       const wasPublished = row.published
-      Object.assign(row, body, { updatedAt: new Date().toISOString() })
+      // 覆盖前留档：正文没变不重复存（与后端 archivePostVersion 同一守卫）
+      archivePostVersion({ ...row }, typeof body.content === 'string' ? body.content : row.content)
+      // tags/categoryIds 是表单字段（标签名与栏目 ID），行上存的是展开后的对象，不能直接 assign
+      const { tags: tagNames, categoryIds: catIds, ...rest } = body
+      Object.assign(row, rest, { updatedAt: new Date().toISOString() })
+      if (Array.isArray(tagNames)) row.tags = resolveTags(tagNames)
+      if (Array.isArray(catIds)) {
+        const ids = catIds.map(String)
+        row.categories = categories.filter((c) => ids.includes(c.id))
+      }
       if (row.published && !wasPublished && !row.publishedAt) row.publishedAt = row.updatedAt
+      return row
+    },
+  },
+  {
+    method: 'GET',
+    url: '/plugins/website/posts/:id/versions',
+    handler: ({ params }) => {
+      if (!posts.some((x) => x.id === params.id)) mockError(404, 'not found')
+      // 展示行不带正文（对齐后端 PostVersionView），新→旧
+      return [...(postVersions[params.id] ?? [])]
+        .sort((a, b) => b.version - a.version)
+        .map(({ version, title, summary, createdBy, createdAt }) => ({ version, title, summary, createdBy, createdAt }))
+    },
+  },
+  {
+    method: 'GET',
+    url: '/plugins/website/posts/:id/versions/:ver',
+    handler: ({ params }) => {
+      const snap = (postVersions[params.id] ?? []).find((v) => v.version === Number(params.ver)) ?? mockError(404, 'not found')
+      // 回传形状对齐后端 PostVersionDetail：不夹带 i18n_json 等内部列，mock 与契约同一份形状
+      const { version, title, summary, coverUrl, content, published, publishedAt, createdBy, createdAt } = snap
+      return { version, title, summary, coverUrl, content, words: versionWords(content), published, publishedAt, createdBy, createdAt }
+    },
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/posts/:id/versions/:ver/rollback',
+    handler: ({ params }) => {
+      const row = posts.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      const snap = (postVersions[row.id] ?? []).find((v) => v.version === Number(params.ver)) ?? mockError(404, 'not found')
+      // 回滚 = 拿快照走一次正常保存：当前内容先归档、版本继续递增，回滚可再回滚
+      archivePostVersion({ ...row }, snap.content)
+      Object.assign(row, {
+        title: snap.title, summary: snap.summary, coverUrl: snap.coverUrl, content: snap.content,
+        i18nJson: snap.i18nJson, seoTitle: snap.seoTitle, seoDesc: snap.seoDesc,
+        noindex: snap.noindex, published: snap.published, publishedAt: snap.publishedAt,
+        updatedAt: new Date().toISOString(),
+      })
       return row
     },
   },
@@ -340,6 +1021,265 @@ defineMock([
     url: '/plugins/website/posts/:id',
     handler: ({ params }) => {
       posts = posts.filter((x) => x.id !== params.id)
+      delete postVersions[params.id]
+      return { ok: true }
+    },
+  },
+  {
+    method: 'GET',
+    url: '/plugins/website/messages',
+    handler: ({ query }) => {
+      const kw = String(query.keyword ?? '').trim().toLowerCase()
+      let rows = messages.filter((m) => !kw || m.name.toLowerCase().includes(kw) || m.email.includes(kw) || m.content.toLowerCase().includes(kw))
+      if (query.status) rows = rows.filter((m) => m.status === query.status)
+      return paginate([...rows].reverse(), query)
+    },
+  },
+  {
+    method: 'GET',
+    url: '/plugins/website/messages/unread-count',
+    handler: () => ({ count: messages.filter((m) => m.status === 'new').length }),
+  },
+  {
+    method: 'GET',
+    url: '/plugins/website/messages/suggest/:id',
+    handler: ({ params }): { suggested: SuggestedProduct[] } => {
+      if (!messages.some((m) => m.id === params.id)) return mockError(404, 'not found')
+      return {
+        suggested: products
+          .filter((p) => p.status === 'online')
+          .slice()
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+          .slice(0, 4)
+          .map((p) => ({
+            id: p.id,
+            title: p.title,
+            slug: p.slug,
+            currency: p.currency,
+            priceMin: p.priceMin,
+            priceMax: p.priceMax,
+            moq: p.moq,
+            coverUrl: p.coverUrl,
+            path: `/products/${p.slug}`,
+          })),
+      }
+    },
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/messages/export-async',
+    handler: ({ query }) => {
+      const kw = String(query.keyword ?? '').trim().toLowerCase()
+      let rows = messages.filter((m) => !kw || m.name.toLowerCase().includes(kw) || m.email.includes(kw) || m.content.toLowerCase().includes(kw))
+      if (query.status) rows = rows.filter((m) => m.status === query.status)
+      const day = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+      const content = '状态,姓名,邮箱,电话,内容,IP,时间\r\n' + [...rows].reverse().map((m) => `${m.status},${m.name},${m.email},${m.phone},…,${m.ip},${m.createdAt}`).join('\r\n')
+      const j = createMockJob('website.message-export', `messages-${day}.csv`, rows.length, content)
+      return { id: j.id, type: j.type, status: j.status }
+    },
+  },
+  {
+    method: 'PUT',
+    url: '/plugins/website/messages/status',
+    handler: ({ body }) => {
+      const ids = new Set<string>((body.ids ?? []).map(String))
+      const status = String(body.status ?? '') as MessageStatus
+      if (!ids.size || !['new', 'read', 'handled'].includes(status)) return mockError(400, 'bad request')
+      let updated = 0
+      for (const row of messages) {
+        if (ids.has(row.id)) {
+          row.status = status
+          row.updatedAt = new Date().toISOString()
+          updated++
+        }
+      }
+      return { updated }
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/plugins/website/messages',
+    handler: ({ query }) => {
+      const ids = new Set(String(query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+      const before = messages.length
+      messages = messages.filter((m) => !ids.has(m.id))
+      return { deleted: before - messages.length }
+    },
+  },
+
+  // ---- 产品中心 ----
+  {
+    method: 'GET',
+    url: '/plugins/website/products',
+    handler: ({ query }) => {
+      const kw = String(query.keyword ?? '').trim().toLowerCase()
+      let rows = products.filter((p) => !kw || p.title.toLowerCase().includes(kw) || p.slug.includes(kw))
+      if (query.status) rows = rows.filter((p) => p.status === query.status)
+      if (query.categoryId) rows = rows.filter((p) => (p.categories ?? []).some((c) => c.id === query.categoryId))
+      return paginate([...rows].reverse(), query)
+    },
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/products/export-async',
+    handler: () => {
+      const day = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+      const j = createMockJob('website.product-export', `products-${day}.csv`, 120, '商品名称,Slug\r\n…\r\n')
+      return { id: j.id, type: j.type, status: j.status }
+    },
+  },
+  {
+    method: 'PUT',
+    url: '/plugins/website/products/status',
+    handler: ({ body }) => {
+      const ids = new Set<string>((body.ids ?? []).map(String))
+      const status = String(body.status ?? '') as SiteProduct['status']
+      if (!ids.size || !['online', 'offline'].includes(status)) return mockError(400, 'bad request')
+      let updated = 0
+      for (const row of products) {
+        if (ids.has(row.id) && row.status !== status) {
+          row.status = status
+          row.updatedAt = new Date().toISOString()
+          updated++
+        }
+      }
+      return { updated }
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/plugins/website/products',
+    handler: ({ query }) => {
+      const ids = new Set(String(query.ids ?? '').split(',').map((s) => s.trim()).filter(Boolean))
+      const before = products.length
+      products = products.filter((p) => !ids.has(p.id))
+      return { deleted: before - products.length }
+    },
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/products',
+    handler: ({ body }) => {
+      const now = new Date().toISOString()
+      const catIds: string[] = Array.isArray(body.categoryIds) ? body.categoryIds.map(String) : []
+      const row: SiteProduct = {
+        id: id(nextProductId++), slug: body.slug, title: body.title,
+        keywords: body.keywords ?? '', summary: body.summary ?? '',
+        seoTitle: body.seoTitle ?? '', seoDesc: body.seoDesc ?? '', seoKeywords: body.seoKeywords ?? '',
+        content: body.content ?? '', noindex: !!body.noindex,
+        coverUrl: body.coverUrl ?? '', imagesJson: JSON.stringify(Array.isArray(body.images) ? body.images : []),
+        videoUrl: body.videoUrl ?? '',
+        priceMin: Number(body.priceMin) || 0, priceMax: Number(body.priceMax) || 0,
+        currency: body.currency || 'USD', priceUnit: body.priceUnit ?? '',
+        moq: Number(body.moq) || 0, leadTimeDays: Number(body.leadTimeDays) || 0,
+        port: body.port ?? '', paymentTerms: body.paymentTerms ?? '', freightAmount: Number(body.freightAmount) || 0,
+        specsJson: JSON.stringify(Array.isArray(body.specs) ? body.specs : []),
+        status: body.status === 'online' ? 'online' : 'draft',
+        categories: productCategories.filter((c) => catIds.includes(c.id)),
+        i18nJson: body.i18nJson ?? '', publishedJson: body.publishedJson ?? '',
+        views: 0, author: body.author ?? '', updatedAt: now,
+      }
+      products = [...products, row]
+      return row
+    },
+  },
+  {
+    method: 'GET',
+    url: '/plugins/website/products/:id/preview',
+    handler: ({ params }) => {
+      const row = products.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      return { url: `/products/${row.slug}` }
+    },
+  },
+  {
+    method: 'POST',
+    url: '/plugins/website/products/:id/copy',
+    handler: ({ params }) => {
+      const src = products.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      let slug = `${src.slug}-copy`
+      for (let i = 2; products.some((x) => x.slug === slug); i++) slug = `${src.slug}-copy-${i}`
+      const row: SiteProduct = {
+        ...src, id: id(nextProductId++), slug, status: 'draft', views: 0,
+        updatedAt: new Date().toISOString(),
+      }
+      products = [...products, row]
+      return row
+    },
+  },
+  {
+    method: 'PUT',
+    url: '/plugins/website/products/:id',
+    handler: ({ params, body }) => {
+      const row = products.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      const { images, specs, categoryIds: catIds, ...rest } = body
+      Object.assign(row, rest, { updatedAt: new Date().toISOString() })
+      if (Array.isArray(images)) row.imagesJson = JSON.stringify(images)
+      if (Array.isArray(specs)) row.specsJson = JSON.stringify(specs)
+      if (Array.isArray(catIds)) {
+        const ids = catIds.map(String)
+        row.categories = productCategories.filter((c) => ids.includes(c.id))
+      }
+      if (row.status !== 'online' && row.status !== 'draft') row.status = 'draft'
+      return row
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/plugins/website/products/:id',
+    handler: ({ params }) => {
+      products = products.filter((x) => x.id !== params.id)
+      return { ok: true }
+    },
+  },
+  { method: 'GET', url: '/plugins/website/product-categories', handler: () => productCategories },
+  {
+    method: 'POST',
+    url: '/plugins/website/product-categories',
+    handler: ({ body }) => {
+      const row: ProductCategoryNode = {
+        id: id(nextProductCategoryId++), parentId: String(body.parentId ?? '0'),
+        title: body.title, slug: body.slug, sort: body.sort ?? 0, i18nJson: String(body.i18nJson ?? ''), productCount: 0,
+      }
+      productCategories = [...productCategories, row]
+      return row
+    },
+  },
+  {
+    method: 'PUT',
+    url: '/plugins/website/product-categories/reorder',
+    handler: ({ body }) => {
+      for (const item of body.items ?? []) {
+        const row = productCategories.find((x) => x.id === item.id)
+        if (row) {
+          row.parentId = String(item.parentId ?? '0')
+          row.sort = item.sort ?? row.sort
+        }
+      }
+      return { ok: true }
+    },
+  },
+  {
+    method: 'PUT',
+    url: '/plugins/website/product-categories/:id',
+    handler: ({ params, body }) => {
+      const row = productCategories.find((x) => x.id === params.id) ?? mockError(404, 'not found')
+      row.parentId = String(body.parentId ?? '0')
+      row.title = body.title
+      row.slug = body.slug
+      row.sort = body.sort ?? 0
+      return row
+    },
+  },
+  {
+    method: 'DELETE',
+    url: '/plugins/website/product-categories/:id',
+    handler: ({ params }) => {
+      // 与后端同口径：子树里有商品就拒绝删除
+      const doomed = productCategorySubtree([params.id])
+      if (products.some((p) => (p.categories ?? []).some((c) => doomed.has(c.id)))) {
+        return mockError(400, 'category in use')
+      }
+      productCategories = productCategories.filter((x) => !doomed.has(x.id))
       return { ok: true }
     },
   },

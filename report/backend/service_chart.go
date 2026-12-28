@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"nexadmin/core"
 	"nexadmin/core/auth"
 	"nexadmin/core/response"
 	"nexadmin/pkg/idgen"
@@ -56,13 +57,13 @@ func chartView(c Chart) ChartView {
 		CreatedAt: c.CreatedAt.UTC().Format(timeFmt), UpdatedAt: c.UpdatedAt.UTC().Format(timeFmt)}
 }
 
-// datasetTarget 读取数据集并解析成查询目标（每次都重新过白名单/拒绝列表）。
+// datasetTarget 读取数据集并解析成查询目标（每次都重新过白名单/拒绝列表，含声明的关联）。
 func (s *Service) datasetTarget(ctx context.Context, id idgen.ID) (*DatasetConfig, *Target, error) {
 	ds, cfg, err := s.loadDataset(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	tg, err := s.reg.Target(ds.Source, cfg.Columns)
+	tg, err := s.reg.DatasetTarget(ds.Source, cfg.Columns, cfg.Joins)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -101,6 +102,10 @@ func (s *Service) checkChart(ctx context.Context, f ChartForm) (idgen.ID, string
 	}
 	if badText(f.Config.Unit, 16, false) {
 		return 0, "", specErr("report.unit_too_long")
+	}
+	// 同环比只对指标卡有意义：其它类型按时间分桶看趋势，叠一个百分比反而糊。
+	if !compareModes[f.Config.Compare] || (f.Config.Compare != CompareOff && f.Type != ChartMetric) {
+		return 0, "", specErr("report.compare_mode_invalid")
 	}
 	if err := s.eng.ValidateSpec(tg, fullSpec(cfg, f.Config, nil)); err != nil {
 		return 0, "", err
@@ -151,15 +156,15 @@ func (s *Service) SaveChart(ctx context.Context, id idgen.ID, f ChartForm) (*Cha
 	return &v, nil
 }
 
-// ListCharts 分页列出图表；datasetID 非 0 时按数据集过滤。
-func (s *Service) ListCharts(ctx context.Context, keyword string, datasetID idgen.ID, page, size int) ([]ChartView, int64, error) {
+// ListCharts 分页列出图表；datasetID 非 0 时按数据集过滤。表头排序白名单外回退默认的 id DESC。
+func (s *Service) ListCharts(ctx context.Context, keyword string, datasetID idgen.ID, sort string, desc bool, page, size int) ([]ChartView, int64, error) {
 	tx, err := s.scoped(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	tx = tx.Model(&Chart{})
 	if keyword != "" {
-		tx = tx.Where("name LIKE ?", "%"+likeEscape(keyword)+"%")
+		tx = tx.Where("LOWER(name) LIKE LOWER(?)", "%"+likeEscape(keyword)+"%")
 	}
 	if datasetID != 0 {
 		tx = tx.Where("dataset_id = ?", datasetID)
@@ -170,7 +175,13 @@ func (s *Service) ListCharts(ctx context.Context, keyword string, datasetID idge
 	}
 	off, lim := pageOf(page, size)
 	var rows []Chart
-	if err := tx.Order("id DESC").Offset(off).Limit(lim).Find(&rows).Error; err != nil {
+	// 排序白名单：名称/创建/更新时间，白名单外回退 id（与既有默认序一致）
+	if err := tx.Order(core.OrderBy(sort, desc, map[string]string{
+		"name":       "name",
+		"created_at": "created_at",
+		"updated_at": "updated_at",
+		"id":         "id",
+	}, "id")).Offset(off).Limit(lim).Find(&rows).Error; err != nil {
 		return nil, 0, dbErr(err)
 	}
 	out := make([]ChartView, len(rows))
@@ -232,7 +243,12 @@ func (s *Service) runChart(ctx context.Context, ch *Chart, extra []Filter, v Vie
 	if limit > 0 { // 导出等场景改用调用方给的行数（引擎仍会夹到 MaxLimit / 配置上限内）
 		sp.Limit = limit
 	}
-	return s.eng.Run(ctx, tg, sp, env)
+	res, err := s.eng.Run(ctx, tg, sp, env)
+	if err != nil {
+		return nil, err
+	}
+	// 指标卡同环比：跑了第二遍查询（上一等长区间/去年同期），失败不拖垮主数据。
+	return s.attachCompare(ctx, cc, tg, sp, env, res), nil
 }
 
 // QueryChart 编辑器里直接运行一个已保存的图表（不带运行时过滤）。

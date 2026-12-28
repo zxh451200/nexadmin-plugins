@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 
+	"nexadmin/core"
 	"nexadmin/core/response"
 	"nexadmin/pkg/idgen"
 )
@@ -34,9 +35,16 @@ type ConfigView struct {
 }
 
 // LogQuery 是列表筛选条件。From/To 是 yyyy-MM-dd（UTC，含当天）。
+// Table/Action 是逗号拼接多值（空切片 = 不限）；Operator 是关键词（保持单值）。
+// Sort/Desc 是表头排序参数（白名单见 ListLogs）。
 type LogQuery struct {
-	Table, Operator, Action, From, To string
-	Page, PageSize                    int
+	Tables         []string
+	Operator       string
+	Actions        []string
+	From, To       string
+	Sort           string
+	Desc           bool
+	Page, PageSize int
 }
 
 func (s *Service) tx(ctx context.Context) *gorm.DB {
@@ -122,17 +130,21 @@ func likeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
-// ListLogs 按条件分页（新的在前）。列表不带 changes。
-func (s *Service) ListLogs(ctx context.Context, q LogQuery) ([]Log, int64, error) {
+// exportMaxRows 是单次导出的行数上限：审计记录按月能长到几十万行，一次导全库会把
+// 响应体和前端 CSV 拼串都撑爆；导出用于「当前筛选下带走的存档」，超大量请缩小时间范围。
+const exportMaxRows = 20000
+
+// filteredLogs 是列表与导出共用的筛选器（筛选口径完全一致）。
+func (s *Service) filteredLogs(ctx context.Context, q LogQuery) *gorm.DB {
 	tx := s.tx(ctx).Model(&Log{})
-	if q.Table != "" {
-		tx = tx.Where("table_name = ?", q.Table)
+	if len(q.Tables) > 0 {
+		tx = tx.Where("table_name IN ?", q.Tables)
 	}
-	if q.Action != "" {
-		tx = tx.Where("action = ?", q.Action)
+	if len(q.Actions) > 0 {
+		tx = tx.Where("action IN ?", q.Actions)
 	}
 	if q.Operator != "" {
-		tx = tx.Where("operator_name LIKE ?", "%"+likeEscape(q.Operator)+"%")
+		tx = tx.Where("LOWER(operator_name) LIKE LOWER(?)", "%"+likeEscape(q.Operator)+"%")
 	}
 	if t, ok := parseDay(q.From); ok {
 		tx = tx.Where("created_at >= ?", t)
@@ -140,13 +152,36 @@ func (s *Service) ListLogs(ctx context.Context, q LogQuery) ([]Log, int64, error
 	if t, ok := parseDay(q.To); ok {
 		tx = tx.Where("created_at < ?", t.AddDate(0, 0, 1))
 	}
+	return tx
+}
+
+// ListLogs 按条件分页（新的在前）。列表不带 changes。
+func (s *Service) ListLogs(ctx context.Context, q LogQuery) ([]Log, int64, error) {
+	tx := s.filteredLogs(ctx, q)
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	var list []Log
-	err := tx.Omit("changes").Order("created_at DESC, id DESC").Offset((q.Page - 1) * q.PageSize).Limit(q.PageSize).Find(&list).Error
+	// 排序白名单：表/动作/操作人/时间，白名单外回退 created_at
+	err := tx.Omit("changes").Order(core.OrderBy(q.Sort, q.Desc, map[string]string{
+		"table_name":    "table_name",
+		"action":        "action",
+		"operator_name": "operator_name",
+		"created_at":    "created_at",
+	}, "created_at")).Offset((q.Page - 1) * q.PageSize).Limit(q.PageSize).Find(&list).Error
 	return list, total, err
+}
+
+// ExportLogs 按同一组筛选导出（不带分页，行数封顶 exportMaxRows，不带 changes）。
+func (s *Service) ExportLogs(ctx context.Context, q LogQuery) ([]Log, error) {
+	var list []Log
+	err := s.filteredLogs(ctx, q).
+		Omit("changes").
+		Order("created_at DESC, id DESC").
+		Limit(exportMaxRows).
+		Find(&list).Error
+	return list, err
 }
 
 // GetLog 返回一条记录和它的字段级 diff。

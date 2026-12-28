@@ -7,6 +7,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"nexadmin/core"
 	"nexadmin/core/auth"
 	"nexadmin/pkg/idgen"
 )
@@ -52,6 +53,9 @@ func (s *Service) checkReport(ctx context.Context, f *ReportForm) (string, error
 		return "", specErr("report.name_and_remark_invalid")
 	}
 	c := &f.Config
+	if e := validateRefreshSec(c.RefreshSec); e != nil {
+		return "", e
+	}
 	if len(c.Items) > maxReportItems || len(c.Filters) > maxReportFilter {
 		return "", specErr("report.report_items_too_many")
 	}
@@ -172,15 +176,15 @@ func (s *Service) loadReport(ctx context.Context, id idgen.ID) (ReportDef, error
 	return row, nil
 }
 
-// ListReports 列出本租户的报表（管理与查看共用；不含图表详情）。
-func (s *Service) ListReports(ctx context.Context, keyword string, page, size int) ([]ReportView, int64, error) {
+// ListReports 列出本租户的报表（管理与查看共用；不含图表详情）。表头排序白名单外回退默认的分组序。
+func (s *Service) ListReports(ctx context.Context, keyword, sort string, desc bool, page, size int) ([]ReportView, int64, error) {
 	tx, err := s.scoped(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	tx = tx.Model(&ReportDef{})
 	if keyword != "" {
-		tx = tx.Where("name LIKE ?", "%"+likeEscape(keyword)+"%")
+		tx = tx.Where("LOWER(name) LIKE LOWER(?)", "%"+likeEscape(keyword)+"%")
 	}
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
@@ -188,7 +192,13 @@ func (s *Service) ListReports(ctx context.Context, keyword string, page, size in
 	}
 	off, lim := pageOf(page, size)
 	var rows []ReportDef
-	if err := tx.Order("group_name, id DESC").Offset(off).Limit(lim).Find(&rows).Error; err != nil {
+	// 排序白名单：名称/分组/创建/更新时间，白名单外回退 group_name（与既有默认序 group_name, id DESC 一致）
+	if err := tx.Order(core.OrderBy(sort, desc, map[string]string{
+		"name":       "name",
+		"group":      "group_name",
+		"created_at": "created_at",
+		"updated_at": "updated_at",
+	}, "group_name")).Offset(off).Limit(lim).Find(&rows).Error; err != nil {
 		return nil, 0, dbErr(err)
 	}
 	out := make([]ReportView, len(rows))
@@ -199,12 +209,34 @@ func (s *Service) ListReports(ctx context.Context, keyword string, page, size in
 	return out, total, nil
 }
 
-// DeleteReport 删除报表。
+// ListReportGroups 返回本租户已用过的报表分组（去重、去掉空值）。
+// 分组不单独建表：报表弹窗的下拉选项由这里派生，输入一个新名字并保存即成为新选项。
+func (s *Service) ListReportGroups(ctx context.Context) ([]string, error) {
+	tx, err := s.scoped(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	if err := tx.Model(&ReportDef{}).Where("group_name <> ?", "").Distinct().Order("group_name").Pluck("group_name", &out).Error; err != nil {
+		return nil, dbErr(err)
+	}
+	return out, nil
+}
+
+// DeleteReport 删除报表，并一起清掉它的订阅：报表没了却留着订阅行，RunDue 每扫一次都会
+// 因为取不到目标 warn 一条，且永远不记 last_sent_date（跳过时不 mark），成了刷不完的日志。
 func (s *Service) DeleteReport(ctx context.Context, id idgen.ID) error {
 	if _, err := s.loadReport(ctx, id); err != nil {
 		return err
 	}
-	tx, _ := s.scoped(ctx)
+	tx, err := s.scoped(ctx)
+	if err != nil {
+		return err
+	}
+	if err := tx.Where("report_id = ?", int64(id)).Delete(&Subscription{}).Error; err != nil {
+		return dbErr(err)
+	}
+	tx, _ = s.scoped(ctx)
 	return dbErr(tx.Where("id = ?", id).Delete(&ReportDef{}).Error)
 }
 

@@ -16,7 +16,7 @@
   <div class="container">
     <form class="market-toolbar" action="{{.URL "/plugins"}}" method="get" role="search">
       <div class="market-search">
-        <span class="market-search-icon" aria-hidden="true">⌕</span>
+        <span class="market-search-icon" aria-hidden="true">{{uiIcon "search"}}</span>
         <input type="search" name="q" value="{{.MarketQuery}}" placeholder="{{.T "market.searchPlaceholder"}}" aria-label="{{.T "market.searchAria"}}" autocomplete="off">
       </div>
       {{if .MarketCategory}}<input type="hidden" name="category" value="{{.MarketCategory}}">{{end}}
@@ -26,23 +26,30 @@
     </form>
 
     <div class="market-filters">
-      <div class="chips" role="group" aria-label="{{.T "market.filterCategory"}}">
-        {{range .MarketCategories}}<a class="chip{{if .Active}} active{{end}}" href="{{$.URL .Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
+      <div class="filter-group" role="group" aria-label="{{.T "market.filterCategory"}}">
+        <span class="filter-label">{{.T "market.filterCategory"}}</span>
+        <div class="chips">
+          {{range .MarketCategories}}<a class="chip{{if .Active}} active{{end}}" href="{{$.URL .Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
+        </div>
       </div>
-      <div class="chips" role="group" aria-label="{{.T "market.filterEdition"}}">
-        {{range .MarketEditions}}<a class="chip{{if .Active}} active{{end}}" href="{{$.URL .Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
+      <div class="filter-group" role="group" aria-label="{{.T "market.filterEdition"}}">
+        <span class="filter-label">{{.T "market.filterEdition"}}</span>
+        <div class="chips">
+          {{range .MarketEditions}}<a class="chip{{if .Active}} active{{end}}" href="{{$.URL .Href}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}
+        </div>
       </div>
     </div>
 
     {{if .Plugins}}
     <div class="plugin-grid">
       {{range .Plugins}}
-      <article class="plugin-card" data-reveal>
+      {{/* 整张卡片就是一个链接：标题和「详情」只做视觉呈现，不再嵌 <a>，避免嵌套链接与两个命中区。 */}}
+      <a class="plugin-card" href="{{$.URL .DetailURL}}" aria-label="{{$.TF "market.detailAria" .Name}}" data-reveal>
         {{if .Cover}}<img class="plugin-cover" src="{{.Cover}}" alt="" loading="lazy">{{end}}
         <header class="plugin-card-head">
           <span class="plugin-icon" aria-hidden="true">{{.Initial}}</span>
           <div class="plugin-title">
-            <h2><a href="{{$.URL .DetailURL}}">{{.Name}}</a></h2>
+            <h2>{{.Name}}</h2>
             <span class="plugin-id">{{.ID}} · v{{.Version}}</span>
           </div>
           <span class="pill {{if .Pro}}pro{{end}}">{{if .Pro}}{{$.T "market.pro"}}{{else}}{{$.T "market.free"}}{{end}}</span>
@@ -55,9 +62,9 @@
         <footer class="plugin-card-foot">
           <span class="plugin-cat">{{.CategoryLabel}}</span>
           <span class="plugin-price">{{if .Price}}{{.Price}}{{else}}—{{end}}</span>
-          <a class="plugin-link" href="{{$.URL .DetailURL}}" aria-label="{{$.TF "market.detailAria" .Name}}">{{$.T "market.detail"}}</a>
+          <span class="plugin-link" aria-hidden="true">→</span>
         </footer>
-      </article>
+      </a>
       {{end}}
     </div>
     {{else}}

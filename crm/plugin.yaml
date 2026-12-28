@@ -7,20 +7,15 @@ edition: free
 requires_nexadmin: ">=0.1.0"
 migration_target: tenant
 menus:
-  - parent: /
-    type: dir
-    title: plugin_crm.dir
-    path: /crm
-    icon: Users
-    sort: 70
-  - parent: /crm
+  # 业务插件统一收在「业务中心」（2026-11 从顶级单项归组，路径不变）。
+  - parent: /biz
     type: menu
     title: plugin_crm.menu
     path: /crm/customers
     component: plugins/crm/CrmPage
     perm: crm:list
-    icon: Contact
-    sort: 1
+    icon: Users
+    sort: 90
     keep_alive: true
   - parent: crm:list
     type: button
@@ -30,3 +25,7 @@ menus:
     type: button
     title: plugin_crm.perm.opp
     perm: crm:opp
+  - parent: crm:list
+    type: button
+    title: plugin_crm.perm.pool
+    perm: crm:pool

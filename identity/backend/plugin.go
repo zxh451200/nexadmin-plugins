@@ -30,18 +30,15 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"nexadmin/core"
-	"nexadmin/core/job"
 	"nexadmin/core/middleware"
 	"nexadmin/core/plugin"
+	"nexadmin/core/tenant"
 )
 
 var _ plugin.Starter = (*module)(nil)
 
 func init() {
-	plugin.Register(plugin.Plugin{
-		ID: "identity", Name: "身份源", Version: "1.0.0", Edition: plugin.Pro,
-		Module: &module{},
-	})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 type module struct {
@@ -63,6 +60,13 @@ func (m *module) service(d *core.Deps) *Service {
 
 func (*module) Name() string { return "identity" }
 
+func (*module) TenantTables() []tenant.Table {
+	return []tenant.Table{
+		{Name: "plg_identity_source", Column: "tenant_id"},
+		{Name: "plg_identity_directory_run", Column: "tenant_id"},
+	}
+}
+
 // Register 注册路由。管理接口都带 core.Perm；CAS 登录入口是公开接口（d.Public），按 IP 限流。
 func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	if loadAllowPrivateHosts() { // 只放行，不收回：避免热挂载 / 测试把全局开关改回去
@@ -77,12 +81,11 @@ func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	g.PUT("/sources/:id", core.Perm("identity:edit"), h.update)
 	g.PUT("/sources/:id/enabled", core.Perm("identity:edit"), h.setEnabled)
 	g.DELETE("/sources/:id", core.Perm("identity:edit"), h.remove)
+	g.DELETE("/sources", core.Perm("identity:edit"), h.removeMany)
 	g.POST("/sources/:id/test-connection", core.Perm("identity:test"), h.testConnection)
 	g.POST("/sources/:id/test-login", core.Perm("identity:test"), h.testLogin)
 	g.POST("/sources/:id/sync", core.Perm("identity:sync"), h.syncNow)
 	g.GET("/sources/:id/sync", core.Perm("identity:sync"), h.syncStatus)
-	job.Register(directoryJobType, svc.runDirectorySync)
-
 	if d.Public == nil {
 		return
 	}
@@ -109,6 +112,7 @@ func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 // Start 实现 plugin.Starter：把 LDAP 校验器注册到 core/auth。非阻塞。
 func (m *module) Start(_ context.Context, d *core.Deps) error {
 	svc := m.service(d)
+	d.PluginRuntime.RegisterJob(directoryJobType, svc.runDirectorySync)
 	var err error
 	m.startOnce.Do(func() {
 		err = d.Auth.RegisterExternalAuthenticator(&ldapAuthenticator{svc: svc, dial: svc.dial, log: d.Log})

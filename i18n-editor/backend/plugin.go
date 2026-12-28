@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -27,7 +28,7 @@ import (
 )
 
 func init() {
-	plugin.Register(plugin.Plugin{ID: "i18n-editor", Name: "多语言在线编辑", Version: "1.0.0", Edition: plugin.Pro, Module: &module{}})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 type module struct {
@@ -37,12 +38,20 @@ type module struct {
 
 func (*module) Name() string { return "i18n-editor" }
 
+func (*module) TenantTables() []tenant.Table {
+	return []tenant.Table{
+		{Name: "plg_i18n_editor_entry", Column: "tenant_id"},
+		{Name: "plg_i18n_editor_version", Column: "tenant_id"},
+	}
+}
+
 func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	m.once.Do(func() { m.svc = &service{db: d.DB, bus: d.Bus} })
 	g := r.Group("/plugins/i18n-editor")
 	g.GET("/published", m.svc.published)
 	g.GET("/entries", core.Perm("i18n-editor:list"), m.svc.list)
 	g.PUT("/entries", core.Perm("i18n-editor:edit"), m.svc.save)
+	g.PUT("/entries/batch", core.Perm("i18n-editor:edit"), core.Desc("批量预填与机翻保存翻译草稿"), d.OperLogMiddleware("i18n-editor", "batch-save"), m.svc.saveBatch)
 	g.POST("/publish", core.Perm("i18n-editor:publish"), m.svc.publish)
 	g.POST("/rollback", core.Perm("i18n-editor:publish"), m.svc.rollback)
 	g.GET("/versions", core.Perm("i18n-editor:list"), m.svc.versions)
@@ -115,9 +124,16 @@ type version struct {
 func (version) TableName() string { return "plg_i18n_editor_version" }
 
 type service struct {
-	db        *gorm.DB
-	bus       *cluster.Bus
-	restoreMu sync.Mutex
+	db          *gorm.DB
+	bus         *cluster.Bus
+	restoreMu   sync.Mutex
+	mutateLocks sync.Map // map[idgen.ID]*sync.Mutex：按租户串行化写事务
+}
+
+// tenantMutex 返回指定租户的进程内写锁，懒加载复用。
+func (s *service) tenantMutex(tid idgen.ID) *sync.Mutex {
+	v, _ := s.mutateLocks.LoadOrStore(tid, &sync.Mutex{})
+	return v.(*sync.Mutex)
 }
 
 func (s *service) restorePublished(ctx context.Context) error {
@@ -193,19 +209,33 @@ func (s *service) mutate(ctx context.Context, tid idgen.ID, fn func(*gorm.DB) er
 	if tid <= 0 {
 		return errors.New("missing tenant")
 	}
+	mu := s.tenantMutex(tid)
+	mu.Lock()
+	defer mu.Unlock()
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		lock := tx.WithContext(tenant.Skip(ctx)).Table("sys_tenant").Where("id = ?", tid)
 		if err := lock.UpdateColumn("id", gorm.Expr("id")).Error; err != nil {
 			return err
 		}
-		// Do not rely on RowsAffected: MySQL may report zero for a no-op.
+		// 有 sys_tenant 行时上面 UPDATE 持有的行锁贯穿事务提交，跨节点同样互斥；
+		// 单租户部署下平台超管的默认 tenant_id（如 1）在控制面 sys_tenant 表里可能本就没有行，
+		// 此时不能当成失败中断写入（否则平台管理员连保存草稿都会 500），改由上面的进程内互斥锁串行化。
 		var row struct{ ID idgen.ID }
 		if err := tx.WithContext(tenant.Skip(ctx)).Table("sys_tenant").
-			Select("id").Where("id = ?", tid).Take(&row).Error; err != nil {
+			Select("id").Where("id = ?", tid).Take(&row).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
 		return fn(tx)
 	})
+}
+
+// respondInternal 把内部根因写入 Gin 错误链（middleware/common.go 会连同 request_id 打出来），
+// 响应体仍只回通用文案，不把 SQL/路径/连接串泄露给客户端。
+func respondInternal(c *gin.Context, err error) {
+	if err != nil {
+		_ = c.Error(err)
+	}
+	respond(c, http.StatusInternalServerError, i18n.T(c.Request.Context(), "error.internal"))
 }
 
 func respond(c *gin.Context, status int, data any) {
@@ -242,12 +272,12 @@ func (s *service) published(c *gin.Context) {
 	err := s.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND lang = ?", tid, lang).
 		Order("version DESC").First(&row).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		respond(c, 500, "internal error")
+		respondInternal(c, err)
 		return
 	}
 	values, entries := map[string]string{}, map[string]string{}
 	if err == nil && json.Unmarshal([]byte(row.Entries), &values) != nil {
-		respond(c, 500, "invalid published snapshot")
+		respondInternal(c, errors.New("invalid published snapshot json"))
 		return
 	}
 	for key, value := range values {
@@ -275,7 +305,7 @@ func (s *service) list(c *gin.Context) {
 	rows := []entry{}
 	if err := q.Order(clause.OrderByColumn{Column: clause.Column{Name: "lang"}}).
 		Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}}).Find(&rows).Error; err != nil {
-		respond(c, 500, "internal error")
+		respondInternal(c, err)
 		return
 	}
 	respond(c, 200, gin.H{"list": rows, "total": len(rows)})
@@ -313,7 +343,7 @@ func (s *service) save(c *gin.Context) {
 			respond(c, 400, err.Error())
 			return
 		}
-		respond(c, 500, "internal error")
+		respondInternal(c, err)
 		return
 	}
 	respond(c, 200, row)
@@ -326,42 +356,23 @@ func (s *service) publish(c *gin.Context) {
 		return
 	}
 	tid := mustTenant(c)
-	values := map[string]string{}
-	var next int
+	var next, count int
 	err := s.mutate(c.Request.Context(), tid, func(tx *gorm.DB) error {
-		var rows []entry
-		if err := tx.Where("tenant_id = ? AND lang = ?", tid, lang).Find(&rows).Error; err != nil {
-			return err
-		}
-		for _, row := range rows {
-			in := entryInput{Lang: lang, Key: row.Key, Value: row.Value}
-			if !validEntry(in) {
-				return errPlaceholders
-			}
-			if err := validateValue(tx, tid, in); err != nil {
-				return err
-			}
-			values[row.Key] = row.Value
-		}
 		var err error
-		next, err = createSnapshot(tx, tid, lang, values)
-		if err != nil {
-			return err
-		}
-		return tx.Model(&entry{}).Where("tenant_id = ? AND lang = ?", tid, lang).
-			Updates(map[string]any{"status": "published", "version": next, "updated_at": time.Now().UTC()}).Error
+		next, count, err = publishTx(tx, tid, lang)
+		return err
 	})
 	if err != nil {
 		if errors.Is(err, errPlaceholders) {
 			respond(c, 400, err.Error())
 			return
 		}
-		respond(c, 500, "internal error")
+		respondInternal(c, err)
 		return
 	}
 	s.refresh(c.Request.Context(), tid, lang)
 	s.broadcast(tid, lang)
-	respond(c, 200, gin.H{"lang": lang, "version": next, "count": len(values)})
+	respond(c, 200, gin.H{"lang": lang, "version": next, "count": count})
 }
 
 // Caller holds the tenant write lock. Only INSERTs touch snapshot history.
@@ -448,7 +459,7 @@ func (s *service) rollback(c *gin.Context) {
 			respond(c, 400, err.Error())
 			return
 		}
-		respond(c, 500, "internal error")
+		respondInternal(c, err)
 		return
 	}
 	s.refresh(c.Request.Context(), tid, lang)
@@ -464,7 +475,7 @@ func (s *service) versions(c *gin.Context) {
 	}
 	rows := []version{}
 	if err := s.db.WithContext(c.Request.Context()).Where("tenant_id = ? AND lang = ?", mustTenant(c), lang).Order("version DESC").Find(&rows).Error; err != nil {
-		respond(c, 500, "internal error")
+		respondInternal(c, err)
 		return
 	}
 	respond(c, 200, rows)

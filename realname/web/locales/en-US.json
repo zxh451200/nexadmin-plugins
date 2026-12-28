@@ -48,6 +48,11 @@
     "detail": "Detail",
     "operator": "Operator",
     "time": "Time",
+    "deleteConfirm": "Delete this verification record? This cannot be undone.",
+    "deleteSelected": "Delete selected",
+    "deleteSelectedConfirm": "Delete {{count}} selected verification records? This cannot be undone.",
+    "timeRange": "Verified at",
+    "export": "Export xlsx",
     "empty": "No verification yet. Submit one above and it is recorded here.",
     "reason": {
       "empty": "Number is empty",
@@ -63,7 +68,9 @@
     },
     "perm": {
       "verify": "Run verification",
-      "config": "Verification settings"
+      "config": "Verification settings",
+      "delete": "Delete verification records",
+      "reveal": "View plaintext ID number"
     },
     "dedup": "Repeat submissions",
     "dedupFolded": "Fold same number",

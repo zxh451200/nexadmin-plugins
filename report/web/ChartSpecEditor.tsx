@@ -1,10 +1,10 @@
 import { Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { SwitchRow } from '@/framework/components/SwitchField'
 import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
 import { Label } from '@/framework/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/framework/ui/select'
-import { Switch } from '@/framework/ui/switch'
 import { cn } from '@/lib/utils'
 import type { Agg, Bucket, ChartConfig, ChartType, SourceCol } from './api'
 import { aggsFor, colorVar, COLOR_TOKENS } from './chartData'
@@ -35,7 +35,7 @@ export function ChartSpecEditor({ table, type, columns, value, onChange }: Props
     <div className="flex flex-col gap-5">
       {maxDims > 0 || type === 'table' ? (
         <section className="flex flex-col gap-2" aria-label={t('plugin_report.chart.dimensions')}>
-          <Label>{t('plugin_report.chart.dimensions')}</Label>
+          <Label required>{t('plugin_report.chart.dimensions')}</Label>
           {value.dimensions.map((d, i) => {
             const col = colOf(d.column)
             return (
@@ -88,7 +88,7 @@ export function ChartSpecEditor({ table, type, columns, value, onChange }: Props
       ) : null}
 
       <section className="flex flex-col gap-2" aria-label={t('plugin_report.chart.measures')}>
-        <Label>{t('plugin_report.chart.measures')}</Label>
+        <Label required>{t('plugin_report.chart.measures')}</Label>
         {value.measures.map((m, i) => {
           const col = colOf(m.column)
           const aggs = aggsFor(m.column ? col : undefined)
@@ -148,30 +148,29 @@ export function ChartSpecEditor({ table, type, columns, value, onChange }: Props
       <section className="grid grid-cols-1 gap-3 md:grid-cols-3">
         <div className="flex flex-col gap-2">
           <Label>{t('plugin_report.chart.orderBy')}</Label>
-          <div className="grid grid-cols-[1fr_auto] items-center gap-2">
-            <Select
-              value={value.orderBy[0]?.ref ?? NONE}
-              onValueChange={(v) => patch({ orderBy: v === NONE ? [] : [{ ref: v, desc: value.orderBy[0]?.desc }] })}
-            >
-              <SelectTrigger aria-label={t('plugin_report.chart.orderBy')}>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NONE}>{t('plugin_report.chart.orderDefault')}</SelectItem>
-                {outputs.map((o) => (
-                  <SelectItem key={o} value={o}>
-                    {o.startsWith('d') ? t('plugin_report.chart.dimensionN', { n: Number(o.slice(1)) + 1 }) : t('plugin_report.chart.measureN', { n: Number(o.slice(1)) + 1 })}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <Switch
-              checked={!!value.orderBy[0]?.desc}
-              disabled={value.orderBy.length === 0}
-              aria-label={t('plugin_report.chart.desc')}
-              onCheckedChange={(v) => patch({ orderBy: [{ ref: value.orderBy[0].ref, desc: v }] })}
-            />
-          </div>
+          <Select
+            value={value.orderBy[0]?.ref ?? NONE}
+            onValueChange={(v) => patch({ orderBy: v === NONE ? [] : [{ ref: v, desc: value.orderBy[0]?.desc }] })}
+          >
+            <SelectTrigger aria-label={t('plugin_report.chart.orderBy')}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={NONE}>{t('plugin_report.chart.orderDefault')}</SelectItem>
+              {outputs.map((o) => (
+                <SelectItem key={o} value={o}>
+                  {o.startsWith('d') ? t('plugin_report.chart.dimensionN', { n: Number(o.slice(1)) + 1 }) : t('plugin_report.chart.measureN', { n: Number(o.slice(1)) + 1 })}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <SwitchRow
+            label={t('plugin_report.chart.desc')}
+            checked={!!value.orderBy[0]?.desc}
+            disabled={value.orderBy.length === 0}
+            onCheckedChange={(v) => patch({ orderBy: [{ ref: value.orderBy[0].ref, desc: v }] })}
+            bare
+          />
         </div>
         <div className="flex flex-col gap-2">
           <Label htmlFor="chart-limit">{t('plugin_report.chart.limit')}</Label>
@@ -181,6 +180,26 @@ export function ChartSpecEditor({ table, type, columns, value, onChange }: Props
           <Label htmlFor="chart-unit">{t('plugin_report.chart.unit')}</Label>
           <Input id="chart-unit" maxLength={16} value={builtinText(t, value.unit)} onChange={(e) => patch({ unit: e.target.value })} />
         </div>
+        {/* 指标卡同环比：环比=上一等长区间，同比=去年同期；区间从时间筛选推出，推不出时前端显示无对比。 */}
+        {type === 'metric' ? (
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="chart-compare">{t('plugin_report.chart.compare')}</Label>
+            <Select
+              value={value.compare || NONE}
+              onValueChange={(v) => patch({ compare: v === NONE ? undefined : (v as 'period' | 'year') })}
+            >
+              <SelectTrigger id="chart-compare">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NONE}>{t('plugin_report.chart.compareNone')}</SelectItem>
+                <SelectItem value="period">{t('plugin_report.chart.comparePeriod')}</SelectItem>
+                <SelectItem value="year">{t('plugin_report.chart.compareYear')}</SelectItem>
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">{t('plugin_report.chart.compareHint')}</p>
+          </div>
+        ) : null}
       </section>
 
       <section className="flex flex-col gap-2">
@@ -196,19 +215,16 @@ export function ChartSpecEditor({ table, type, columns, value, onChange }: Props
                 aria-label={t(`plugin_report.color.${tok}`)}
                 title={t(`plugin_report.color.${tok}`)}
                 onClick={() => patch({ colors: idx >= 0 ? value.colors.filter((c) => c !== tok) : [...value.colors, tok] })}
-                className={cn('relative size-10 rounded-full border-2 border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:size-8', idx >= 0 && 'ring-2 ring-ring ring-offset-2 ring-offset-background')}
+                className={cn('relative size-10 rounded-full border-2 border-border focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring md:size-8', idx >= 0 && 'ring-2 ring-ring ring-offset-2 ring-offset-background')}
                 style={{ backgroundColor: colorVar(tok) }}
               >
-                {idx >= 0 ? <span className="absolute -end-1 -top-1 flex size-4 items-center justify-center rounded-full bg-foreground text-[10px] text-background">{idx + 1}</span> : null}
+                {idx >= 0 ? <span className="absolute -inset-e-1 -top-1 flex size-4 items-center justify-center rounded-full bg-foreground text-[10px] text-background">{idx + 1}</span> : null}
               </button>
             )
           })}
         </div>
-        {type === 'bar' ? (
-          <label className="flex items-center gap-2 text-sm">
-            <Switch checked={!!value.stacked} onCheckedChange={(v) => patch({ stacked: v })} aria-label={t('plugin_report.chart.stacked')} />
-            {t('plugin_report.chart.stacked')}
-          </label>
+        {type === 'bar' || type === 'area' ? (
+          <SwitchRow label={t('plugin_report.chart.stacked')} checked={!!value.stacked} onCheckedChange={(v) => patch({ stacked: v })} bare />
         ) : null}
       </section>
     </div>

@@ -2,12 +2,8 @@ package website
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
 	"net/mail"
 	"net/url"
 	"regexp"
@@ -16,26 +12,47 @@ import (
 	"unicode/utf8"
 
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 
+	"nexadmin/core/cache"
 	"nexadmin/core/response"
-	"nexadmin/pkg/htmlsafe"
+	"nexadmin/core/storage"
 	pi18n "nexadmin/pkg/i18n"
 	"nexadmin/pkg/idgen"
 )
 
 // Service 是官网内容业务层：站点设置（单行）、导航、特性、页面、新闻的 CRUD 与公开页数据装配。
-type Service struct{ db *gorm.DB }
+type Service struct {
+	db *gorm.DB
+	// cfgImageMaxMB 是 config.yaml 的 upload.max_size_image_mb（<=0 = 未配），由模块注册时登记，
+	// 系统参数「上传限制」没设时用它兜底。
+	cfgImageMaxMB float64
+	// cache 是共享缓存（阿里类目树等外部数据）；nil 时直连不缓存。
+	cache cache.Cache
+	// store 是询盘附件的对象存储；nil 表示未装配（上传接口回 503，其余功能不受影响）。
+	store storage.Storage
+}
 
 func NewService(db *gorm.DB) *Service { return &Service{db: db} }
+
+// SetCache 登记共享缓存（可选）。
+func (s *Service) SetCache(c cache.Cache) { s.cache = c }
+
+// SetStorage 登记询盘附件的对象存储（可选，见 plugin.go 的 storage.New）。
+func (s *Service) SetStorage(st storage.Storage) { s.store = st }
+
+// Storage 返回已装配的附件存储；nil = 附件功能未启用。
+func (s *Service) Storage() storage.Storage { return s.store }
+
+// SetConfigImageMaxMB 登记 config.yaml 的图片大小上限（MB）作为媒体上传的兜底值。
+func (s *Service) SetConfigImageMaxMB(mb int) { s.cfgImageMaxMB = float64(mb) }
 
 // slugReg 允许小写字母、数字、连字符。
 var slugReg = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
 
-// reservedSlugs 只保留插件自己的路由段（/news、/p）。页面与新闻分别挂在 /p/:slug 与
-// /news/:slug 下，天然带命名空间，不会与后台 SPA 路径（/about、/system 等）冲突，
-// 因此后台路径不必保留——about、login-guide 这类自然 slug 都允许。
-var reservedSlugs = map[string]bool{"news": true, "p": true}
+// reservedSlugs 只保留插件自己的路由段（/news、/products、/p）。页面、新闻与产品分别挂在
+// /p/:slug、/news/:slug 与 /products/:slug 下，天然带命名空间，不会与后台 SPA 路径
+// （/about、/system 等）冲突，因此后台路径不必保留——about、login-guide 这类自然 slug 都允许。
+var reservedSlugs = map[string]bool{"news": true, "p": true, "products": true}
 
 // ValidateSlug 校验 slug 合法且不占用本插件的路由段。
 func ValidateSlug(s string) error {
@@ -71,7 +88,10 @@ const (
 )
 
 // socialPlatforms 是页脚社交图标的可选值，必须与 render.go 的 socialIconPaths 键一致（有测试兜底）。
-var socialPlatforms = []string{"github", "x", "linkedin", "youtube", "wechat", "weibo", "bilibili", "rss", "mail"}
+var socialPlatforms = []string{
+	"github", "x", "linkedin", "youtube", "instagram", "facebook", "discord", "telegram",
+	"whatsapp", "reddit", "tiktok", "twitch", "mastodon", "wechat", "weibo", "bilibili", "rss", "mail",
+}
 
 func validSocialPlatform(p string) bool {
 	for _, v := range socialPlatforms {
@@ -84,7 +104,11 @@ func validSocialPlatform(p string) bool {
 
 // footerURLValid：页脚链接只能是站内路径/锚点或 http(s) 外部地址；社交还允许 mailto。
 func footerURLValid(raw string, allowMailto bool) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "#") {
+		return true
+	}
+	u, err := url.Parse(raw)
 	if err != nil {
 		return false
 	}
@@ -171,6 +195,7 @@ type settingView struct {
 	Setting
 	Socials     []SocialLink `json:"socials"`
 	FriendLinks []FriendLink `json:"friendLinks"`
+	Offices     []Office     `json:"offices"`
 }
 
 func newSettingView(row *Setting) settingView {
@@ -178,7 +203,49 @@ func newSettingView(row *Setting) settingView {
 		Setting:     *row,
 		Socials:     parseSocials(row.SocialsJSON),
 		FriendLinks: parseFriendLinks(row.FriendLinksJSON),
+		Offices:     parseOffices(row.OfficesJSON),
 	}
+}
+
+// normalizeOffices 清洗办公地点列表：trim、上限 10 个、坐标钳到合法范围；
+// 名称与地址全空的行直接丢弃。
+func normalizeOffices(in []Office) ([]Office, error) {
+	const maxOffices = 10
+	out := make([]Office, 0, len(in))
+	for _, o := range in {
+		o.Name = strings.TrimSpace(o.Name)
+		o.Address = strings.TrimSpace(o.Address)
+		if o.Name == "" && o.Address == "" {
+			continue
+		}
+		if o.Name == "" {
+			return nil, response.BadRequest("website.office_name_required")
+		}
+		if o.Lat < -90 || o.Lat > 90 || o.Lng < -180 || o.Lng > 180 {
+			return nil, response.BadRequest("website.office_coords_invalid")
+		}
+		if !o.HasCoords() {
+			o.Lat, o.Lng = 0, 0
+		}
+		o.Address = trimLen(o.Address, 300)
+		out = append(out, o)
+	}
+	if len(out) > maxOffices {
+		return nil, response.BadRequest("website.office_too_many", maxOffices)
+	}
+	return out, nil
+}
+
+// parseOffices 从 JSON 文本解析办公地点（坏数据当空，不让一条脏 JSON 挡住渲染）。
+func parseOffices(raw string) []Office {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []Office
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // ---- 站点设置（单行） ----
@@ -206,6 +273,9 @@ func (s *Service) SaveSettings(ctx context.Context, f SettingForm) (*Setting, er
 	if err != nil {
 		return nil, err
 	}
+	if f.UpdatedAt != nil && !row.UpdatedAt.Equal(*f.UpdatedAt) {
+		return nil, response.Conflict("website.settings_conflict")
+	}
 	row.SiteName = trimLen(f.SiteName, 64)
 	row.SiteDesc = trimLen(f.SiteDesc, 300)
 	row.LogoURL = trimLen(f.LogoURL, 255)
@@ -214,6 +284,12 @@ func (s *Service) SaveSettings(ctx context.Context, f SettingForm) (*Setting, er
 	row.HomeCTALabel = trimLen(f.HomeCTALabel, 64)
 	row.HomeCTAHref = trimLen(f.HomeCTAHref, 255)
 	row.SeoKeywords = trimLen(f.SeoKeywords, 300)
+	// SiteOrigin 存规范域名：剥尾部斜杠；非空必须以 http(s):// 开头，防止手滑写成裸域名
+	// 导致拼出的绝对地址变成 https://https://www.x.com/...
+	row.SiteOrigin = strings.TrimSuffix(strings.TrimSpace(f.SiteOrigin), "/")
+	if row.SiteOrigin != "" && !strings.HasPrefix(row.SiteOrigin, "http://") && !strings.HasPrefix(row.SiteOrigin, "https://") {
+		return nil, response.BadRequest("website.site_origin_invalid")
+	}
 	row.ContactEmail = trimLen(f.ContactEmail, 128)
 	row.ContactPhone = trimLen(f.ContactPhone, 64)
 	row.QRCodeURL = trimLen(f.QRCodeURL, 255)
@@ -223,6 +299,60 @@ func (s *Service) SaveSettings(ctx context.Context, f SettingForm) (*Setting, er
 	if row.QRCodeURL != "" && !footerURLValid(row.QRCodeURL, false) {
 		return nil, response.BadRequest("website.qr_url_invalid")
 	}
+	row.FaviconURL = trimLen(f.FaviconURL, 255)
+	row.OgImageURL = trimLen(f.OgImageURL, 255)
+	if row.FaviconURL != "" && !footerURLValid(row.FaviconURL, false) {
+		return nil, response.BadRequest("website.url_invalid")
+	}
+	if row.OgImageURL != "" && !footerURLValid(row.OgImageURL, false) {
+		return nil, response.BadRequest("website.url_invalid")
+	}
+	// head 注入限长：统计脚本几十行足够，超长多半是误把整页代码粘进来
+	row.HeadCode = trimLen(f.HeadCode, 5000)
+	row.TitleSuffix = trimLen(f.TitleSuffix, 100)
+	row.HeroImageURL = trimLen(f.HeroImageURL, 500)
+	row.HeroImageDarkURL = trimLen(f.HeroImageDarkURL, 500)
+	for _, u := range []string{row.HeroImageURL, row.HeroImageDarkURL} {
+		if u != "" && !footerURLValid(u, false) {
+			return nil, response.BadRequest("website.url_invalid")
+		}
+	}
+	// robots 允许运营整段覆盖（如禁爬某目录、加多条 User-agent）；限长防误粘整页文本。
+	row.RobotsTxt = trimLen(f.RobotsTxt, 5000)
+	// 设为首页只存 slug 不存 ID：页面被删时首页自动回退内置首页，不留悬空引用。
+	// 校验只要求页面存在（草稿也行——发布后首页即生效）；下线后在首页自动回退，不用改设置。
+	row.HomeSlug = trimLen(f.HomeSlug, 64)
+	if row.HomeSlug != "" {
+		var n int64
+		if err := s.db.WithContext(ctx).Model(&Page{}).Where("slug = ?", row.HomeSlug).Count(&n).Error; err != nil {
+			return nil, err
+		}
+		if n == 0 {
+			return nil, response.BadRequest("website.home_slug_missing")
+		}
+	}
+	// 主题只存 id：主题插件被卸载时渲染自动回退 default（站点不断线），
+	// 保存时校验当前进程里已注册，防止手滑把名字敲错导致设置「看起来生效其实没换」。
+	row.Theme = trimLen(f.Theme, 64)
+	if !themeRegistered(row.Theme) {
+		return nil, response.BadRequest("website.theme_not_found")
+	}
+	// 官网默认语言：空 / auto = 跟随浏览器语言协商；具体 code = 该语言占根路径。
+	// 只认当前清单里的启用语言，敲错码比存进去等重启才发现强。
+	row.DefaultLang = trimLen(f.DefaultLang, 16)
+	if row.DefaultLang != "" && row.DefaultLang != "auto" {
+		if _, ok := LanguageByCode(row.DefaultLang); !ok {
+			return nil, response.BadRequest("website.default_lang_invalid")
+		}
+	}
+	// 展示币种与汇率表（对标阿里「语言-币种」）：normalizeCurrencySetting 校验
+	// 汇率 JSON 结构；表非空时默认币种可空（停用），非空则必须在表内。
+	// 表为空时两者一起清空。
+	defCur, ratesJSON, cerr := normalizeCurrencySetting(f.DefaultCurrency, f.CurrencyRates)
+	if cerr != nil {
+		return nil, cerr
+	}
+	row.DefaultCurrency, row.CurrencyRatesJSON = defCur, ratesJSON
 	socials, err := normalizeSocials(f.Socials)
 	if err != nil {
 		return nil, err
@@ -240,9 +370,56 @@ func (s *Service) SaveSettings(ctx context.Context, f SettingForm) (*Setting, er
 	if f.MarketEnabled != nil {
 		row.MarketEnabled = *f.MarketEnabled
 	}
+	if f.ChatEnabled != nil {
+		row.ChatEnabled = *f.ChatEnabled
+	}
+	if f.MessageNotifyEmail != nil {
+		row.MessageNotifyEmail = *f.MessageNotifyEmail
+	}
+	row.MessageRecipientEmail = trimLen(f.MessageRecipientEmail, 128)
+	if row.MessageRecipientEmail != "" {
+		if _, err := mail.ParseAddress(row.MessageRecipientEmail); err != nil || !emailReg.MatchString(row.MessageRecipientEmail) {
+			return nil, response.BadRequest("website.message_recipient_invalid")
+		}
+	}
+	if f.ContactConsent != nil {
+		row.ContactConsent = *f.ContactConsent
+	}
+	row.ContactConsentURL = trimLen(f.ContactConsentURL, 255)
+	// 开关开着就必须有可点的政策地址：勾选项没有正文可读，等于让人盲签，合规上站不住。
+	if row.ContactConsent && !footerURLValid(row.ContactConsentURL, false) {
+		return nil, response.BadRequest("website.contact_consent_url_invalid")
+	}
+	// 供应商实力档案：成立年份钳到合理区间（0 = 不展示），其余按展示长度截断。
+	if f.EstablishedYear != nil {
+		y := *f.EstablishedYear
+		if y < 0 || y > time.Now().Year() {
+			return nil, response.BadRequest("website.established_year_invalid")
+		}
+		row.EstablishedYear = y
+	}
+	row.StaffCount = trimLen(f.StaffCount, 32)
+	row.AnnualRevenue = trimLen(f.AnnualRevenue, 64)
+	row.MainMarkets = trimLen(f.MainMarkets, 200)
+	row.ResponseTime = trimLen(f.ResponseTime, 32)
+	if f.PurchaseEnabled != nil {
+		row.PurchaseEnabled = *f.PurchaseEnabled
+	}
+	offices, err := normalizeOffices(f.Offices)
+	if err != nil {
+		return nil, err
+	}
+	if raw, merr := json.Marshal(offices); merr != nil {
+		return nil, merr
+	} else {
+		row.OfficesJSON = string(raw)
+	}
 	if err := s.db.WithContext(ctx).Save(row).Error; err != nil {
 		return nil, err
 	}
+	// 官网默认语言与前缀表现已支持运行期热切换（无前缀路由动态读 SiteDefaultLanguage，
+	// 带前缀走动态分发），保存设置后立即生效，不再需要重启。
+	SetSiteDefault(row.DefaultLang)
 	return row, nil
 }
 
@@ -282,7 +459,7 @@ func navHrefValid(href string) bool {
 	if p == "" || p == "/" {
 		return true
 	}
-	for _, prefix := range []string{"/news", "/plugins", "/docs", "/contact"} {
+	for _, prefix := range []string{"/news", "/products", "/plugins", "/docs", "/contact"} {
 		if p == prefix || strings.HasPrefix(p, prefix+"/") {
 			return true
 		}
@@ -290,13 +467,17 @@ func navHrefValid(href string) bool {
 	return strings.HasPrefix(p, "/p/") && len(p) > len("/p/")
 }
 
+func navHrefPath(href string) string {
+	href = strings.TrimSpace(href)
+	if i := strings.IndexAny(href, "?#"); i >= 0 {
+		href = href[:i]
+	}
+	return stripLangPrefix(href)
+}
+
 // navPageSlug 取出站内页面链接里的 slug（/p/about、/en/p/about?x=1 都可）。
 func navPageSlug(href string) (string, bool) {
-	p := strings.TrimSpace(href)
-	if i := strings.IndexAny(p, "?#"); i >= 0 {
-		p = p[:i]
-	}
-	slug, ok := strings.CutPrefix(stripLangPrefix(p), "/p/")
+	slug, ok := strings.CutPrefix(navHrefPath(href), "/p/")
 	if !ok || slug == "" {
 		return "", false
 	}
@@ -305,6 +486,7 @@ func navPageSlug(href string) (string, bool) {
 
 func (s *Service) SaveNav(ctx context.Context, id idgen.ID, f ItemForm) (*Nav, error) {
 	f.Label = trimLen(f.Label, 64)
+	f.Description = trimLen(f.Description, 200)
 	f.Href = trimLen(f.Href, 255)
 	if f.Label == "" || f.Href == "" {
 		return nil, response.BadRequest("website.nav_required")
@@ -330,11 +512,23 @@ func (s *Service) SaveNav(ctx context.Context, id idgen.ID, f ItemForm) (*Nav, e
 		row = Nav{}
 	}
 	var all []Nav
-	if err := s.db.WithContext(ctx).Select("id", "parent_id").Find(&all).Error; err != nil {
+	if err := s.db.WithContext(ctx).Select("id", "parent_id", "position").Find(&all).Error; err != nil {
 		return nil, err
 	}
 	// 官网导航是平台级数据（无 tenant_id），父级存在性校验即等价于「同一租户」。
 	parents := navParentMap(all)
+	// 子项的槽位跟随父级：页脚列里的链接不允许挂着页头的 position，否则同一棵树
+	// 会被拆到两个槽位里（页脚只画一层子项，多出来的子项会整段消失）。
+	posByID := make(map[uint64]string, len(all))
+	for _, n := range all {
+		posByID[uint64(n.ID)] = navPositionOf(n.Position)
+	}
+	position := navPositionOf(f.Position)
+	if pid := uint64(f.ParentID); pid != 0 {
+		if p, ok := posByID[pid]; ok {
+			position = p
+		}
+	}
 	level, err := navDepth(parents, uint64(row.ID), uint64(f.ParentID))
 	if err != nil {
 		return nil, err
@@ -348,9 +542,30 @@ func (s *Service) SaveNav(ctx context.Context, id idgen.ID, f ItemForm) (*Nav, e
 		return nil, response.BadRequest("website.i18n_invalid").Wrap(err)
 	}
 	row.ParentID, row.Label, row.Href = f.ParentID, f.Label, f.Href
+	row.Description = f.Description
 	row.Sort, row.Enabled, row.I18nJSON = f.Sort, f.Enabled, i18n
+	row.Position = position
 	if err := s.db.WithContext(ctx).Save(&row).Error; err != nil {
 		return nil, err
+	}
+	// 顶级项换槽位（页头↔页脚）时后代跟着走，一棵树只属于一个槽位。
+	// 只在更新时可能出现：新建的行还没有子项。
+	if id != 0 {
+		if ids := navSubtreeIDs(parents, uint64(row.ID)); len(ids) > 1 {
+			list := make([]int64, 0, len(ids)-1)
+			for _, v := range ids {
+				if v != uint64(row.ID) {
+					list = append(list, int64(v))
+				}
+			}
+			if len(list) > 0 {
+				if err := s.db.WithContext(ctx).Model(&Nav{}).
+					Where("id IN ? AND position <> ?", list, position).
+					Update("position", position).Error; err != nil {
+					return nil, err
+				}
+			}
+		}
 	}
 	return &row, nil
 }
@@ -374,6 +589,38 @@ func (s *Service) DeleteNav(ctx context.Context, id idgen.ID) error {
 	})
 }
 
+// DeleteNavs 批量删除导航：每一项连同其全部后代一起删（与单条删除同口径），返回实际删除条数。
+func (s *Service) DeleteNavs(ctx context.Context, ids []idgen.ID) (int64, error) {
+	var n int64
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var rows []Nav
+		if err := tx.Select("id", "parent_id").Find(&rows).Error; err != nil {
+			return err
+		}
+		parents := navParentMap(rows)
+		set := make(map[uint64]bool, len(ids))
+		for _, id := range ids {
+			for _, v := range navSubtreeIDs(parents, uint64(id)) {
+				set[v] = true
+			}
+		}
+		if len(set) == 0 {
+			return response.NotFound("website.nav_not_found")
+		}
+		list := make([]int64, 0, len(set))
+		for v := range set {
+			list = append(list, int64(v))
+		}
+		res := tx.Delete(&Nav{}, "id IN ?", list)
+		if res.Error != nil {
+			return res.Error
+		}
+		n = res.RowsAffected
+		return nil
+	})
+	return n, err
+}
+
 // ReorderNavs 在一个事务内批量写入 parentId / sort（拖拽排序与改上级共用）。
 // sort 为 0 时按 items 顺序补 10、20…，兼容只传 id 的调用方。
 func (s *Service) ReorderNavs(ctx context.Context, items []NavOrderItem) error {
@@ -382,8 +629,28 @@ func (s *Service) ReorderNavs(ctx context.Context, items []NavOrderItem) error {
 	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var rows []Nav
-		if err := tx.Select("id", "parent_id").Find(&rows).Error; err != nil {
+		if err := tx.Select("id", "parent_id", "updated_at").Find(&rows).Error; err != nil {
 			return err
+		}
+		if err := navOrderConflict(rows, items); err != nil {
+			return err
+		}
+		// 孤儿行（父级已被并发删除/历史脏数据）会卡死整树校验：任何一次拖拽都报
+		// nav_parent_missing。先把它们静默洗回顶级，再继续——这与前端 buildNavTree
+		// 对孤儿按顶级兜底是同一口径，管理员在列表里也能看见并手动归位。
+		known := make(map[uint64]bool, len(rows))
+		for _, r := range rows {
+			known[uint64(r.ID)] = true
+		}
+		for _, r := range rows {
+			pid := uint64(r.ParentID)
+			if pid == 0 || known[pid] {
+				continue
+			}
+			if err := tx.Model(&Nav{}).Where("id = ?", int64(r.ID)).Update("parent_id", 0).Error; err != nil {
+				return err
+			}
+			r.ParentID = 0
 		}
 		parents := navParentMap(rows)
 		for i := range items {
@@ -420,6 +687,10 @@ func (s *Service) SaveFeature(ctx context.Context, id idgen.ID, f FeatureForm) (
 	f.Title = trimLen(f.Title, 128)
 	f.Description = trimLen(f.Description, 500)
 	f.Icon = trimLen(f.Icon, 64)
+	if _, ok := iconPaths[f.Icon]; !ok {
+		// 图标名只收模板内置集合；未知名（含历史残留）退回空串，官网渲染有 defaultIcon 兜底。
+		f.Icon = ""
+	}
 	if f.Title == "" {
 		return nil, response.BadRequest("website.feature_title_required")
 	}
@@ -446,531 +717,14 @@ func (s *Service) DeleteFeature(ctx context.Context, id idgen.ID) error {
 	return s.db.WithContext(ctx).Delete(&Feature{}, "id = ?", int64(id)).Error
 }
 
-// ---- 页面 / 新闻共用的列表查询 ----
-
-// ContentQuery 是页面/新闻的列表查询。
-type ContentQuery struct {
-	Keyword string
-	Status  string // "" | "published" | "draft"
-	// Missing 是语言码：筛「该语言完全没有译文」的条目。不是「缺某个字段」，
-	// 那种细粒度要靠译文 JSON 里的键判断，跨引擎不通用，交给界面上的 done/total 徽标。
-	Missing  string
-	Page     int
-	PageSize int
-}
-
-func contentTx(tx *gorm.DB, q ContentQuery) *gorm.DB {
-	if kw := strings.TrimSpace(q.Keyword); kw != "" {
-		tx = tx.Where("title LIKE ? OR slug LIKE ?", "%"+kw+"%", "%"+kw+"%")
-	}
-	switch q.Status {
-	case "published":
-		tx = tx.Where("published = ?", true)
-	case "draft":
-		tx = tx.Where("published = ?", false)
-	}
-	if code := strings.TrimSpace(q.Missing); code != "" {
-		// 只接受已配置的语言，并且用规范 code 去匹配：拼出来的是 LIKE 的**参数值**，
-		// 走占位符绑定，不进 SQL 文本；未知 code 就当没有这个筛选。
-		if l, ok := LanguageByCode(code); ok {
-			tx = tx.Where("i18n_json IS NULL OR i18n_json = '' OR i18n_json NOT LIKE ?", "%\""+l.Code+"\":%")
-		}
-	}
-	return tx
-}
-
-func (s *Service) ListPages(ctx context.Context, q ContentQuery) ([]Page, int64, error) {
-	tx := contentTx(s.db.WithContext(ctx).Model(&Page{}), q)
-	var total int64
-	if err := tx.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var rows []Page
-	if err := tx.Order("updated_at DESC").Offset((q.Page - 1) * q.PageSize).Limit(q.PageSize).Find(&rows).Error; err != nil {
-		return nil, 0, err
-	}
-	return rows, total, nil
-}
-
-func (s *Service) SavePage(ctx context.Context, id idgen.ID, f PageForm) (*Page, error) {
-	f.Slug = strings.TrimSpace(f.Slug)
-	f.Title = trimLen(f.Title, 200)
-	f.SeoDesc = trimLen(f.SeoDesc, 300)
-	if err := ValidateSlug(f.Slug); err != nil {
-		return nil, err
-	}
-	if f.Title == "" {
-		return nil, response.BadRequest("website.page_title_required")
-	}
-	var row Page
-	if id != 0 {
-		if err := s.db.WithContext(ctx).First(&row, "id = ?", int64(id)).Error; err != nil {
-			return nil, err
-		}
-	} else {
-		row = Page{}
-	}
-	i18n, err := pi18n.Normalize(f.I18nJSON, siteLocales{}, pageI18nFields)
-	if err != nil {
-		return nil, response.BadRequest("website.i18n_invalid").Wrap(err)
-	}
-	row.Slug, row.Title, row.SeoDesc = f.Slug, f.Title, f.SeoDesc
-	row.Content, row.Published, row.I18nJSON = htmlsafe.Sanitize(f.Content), f.Published, i18n
-	pub, err := pi18n.NormalizePublish(f.PublishedJSON, f.Published, pi18n.ParseDoc(i18n),
-		map[string]string{"title": row.Title, "seoDesc": row.SeoDesc, "content": row.Content}, siteLocales{}, pageI18nFields)
-	if err != nil {
-		return nil, response.BadRequest("website.i18n_invalid").Wrap(err)
-	}
-	row.PublishedJSON = pub
-	if err := s.db.WithContext(ctx).Save(&row).Error; err != nil {
-		return nil, err
-	}
-	return &row, nil
-}
-
-func (s *Service) DeletePage(ctx context.Context, id idgen.ID) error {
-	return s.db.WithContext(ctx).Delete(&Page{}, "id = ?", int64(id)).Error
-}
-
-func (s *Service) ListPosts(ctx context.Context, q ContentQuery) ([]Post, int64, error) {
-	tx := contentTx(s.db.WithContext(ctx).Model(&Post{}), q)
-	var total int64
-	if err := tx.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var rows []Post
-	if err := tx.Order("updated_at DESC").Offset((q.Page - 1) * q.PageSize).Limit(q.PageSize).Find(&rows).Error; err != nil {
-		return nil, 0, err
-	}
-	return rows, total, nil
-}
-
-func (s *Service) SavePost(ctx context.Context, id idgen.ID, f PostForm) (*Post, error) {
-	f.Slug = strings.TrimSpace(f.Slug)
-	f.Title = trimLen(f.Title, 200)
-	f.Summary = trimLen(f.Summary, 500)
-	f.SeoDesc = trimLen(f.SeoDesc, 300)
-	f.CoverURL = trimLen(f.CoverURL, 255)
-	if err := ValidateSlug(f.Slug); err != nil {
-		return nil, err
-	}
-	if f.Title == "" {
-		return nil, response.BadRequest("website.post_title_required")
-	}
-	var row Post
-	if id != 0 {
-		if err := s.db.WithContext(ctx).First(&row, "id = ?", int64(id)).Error; err != nil {
-			return nil, err
-		}
-	} else {
-		row = Post{}
-	}
-	wasPublished := row.Published
-	i18n, err := pi18n.Normalize(f.I18nJSON, siteLocales{}, postI18nFields)
-	if err != nil {
-		return nil, response.BadRequest("website.i18n_invalid").Wrap(err)
-	}
-	row.Slug, row.Title, row.CoverURL, row.Summary, row.SeoDesc = f.Slug, f.Title, f.CoverURL, f.Summary, f.SeoDesc
-	row.Content, row.Published, row.I18nJSON = htmlsafe.Sanitize(f.Content), f.Published, i18n
-	pub, err := pi18n.NormalizePublish(f.PublishedJSON, f.Published, pi18n.ParseDoc(i18n),
-		map[string]string{"title": row.Title, "summary": row.Summary, "seoDesc": row.SeoDesc, "content": row.Content}, siteLocales{}, postI18nFields)
-	if err != nil {
-		return nil, response.BadRequest("website.i18n_invalid").Wrap(err)
-	}
-	row.PublishedJSON = pub
-	if f.Published {
-		switch {
-		case f.PublishedAt != nil:
-			// 手动指定：回填历史文章的真实发布时间，或修正误发时间。
-			t := f.PublishedAt.UTC()
-			row.PublishedAt = &t
-		case !wasPublished || row.PublishedAt == nil:
-			now := time.Now().UTC()
-			row.PublishedAt = &now
-		}
-	}
-	if err := s.db.WithContext(ctx).Save(&row).Error; err != nil {
-		return nil, err
-	}
-	return &row, nil
-}
-
-func (s *Service) DeletePost(ctx context.Context, id idgen.ID) error {
-	return s.db.WithContext(ctx).Delete(&Post{}, "id = ?", int64(id)).Error
-}
-
-// ---- 公开页数据装配 ----
-
-// SiteData 汇总渲染官网所需的全部启用内容。
-type SiteData struct {
-	Setting  *Setting
-	Navs     []Nav // 已组好的导航树：父级不可见的节点连同子树已丢弃
-	Features []Feature
-	Posts    []Post // 最新已发布新闻（首页取 3 条，列表页取 20 条）
-}
-
-func (s *Service) SiteData(ctx context.Context, postLimit int, lang string) (*SiteData, error) {
-	setting, err := s.Settings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	setting.localize(lang)
-	var navs []Nav
-	if err := s.db.WithContext(ctx).Where("enabled = ?", true).Order("sort, id").Find(&navs).Error; err != nil {
-		return nil, err
-	}
-	// 历史数据里可能有裸路径或后台路由（保存早于校验），公开站不渲染官网服务不了的链接。
-	kept := navs[:0]
-	for _, n := range navs {
-		if navHrefValid(n.Href) {
-			kept = append(kept, n)
-		}
-	}
-	navs = kept
-	for i := range navs {
-		navs[i].localize(lang)
-	}
-	// Navs 是树：父级不可见的节点整棵丢弃，模板只按一级遍历。
-	navs = buildNavTree(navs)
-	var features []Feature
-	if err := s.db.WithContext(ctx).Where("enabled = ?", true).Order("sort, id").Find(&features).Error; err != nil {
-		return nil, err
-	}
-	for i := range features {
-		features[i].localize(lang)
-	}
-	var posts []Post
-	// 按语言发布不是 SQL 谓词，只能先取一个有界窗口再在 Go 里筛。
-	// 多取一些，保证筛完仍够 postLimit 条（数据充足时），也不会漏掉整页。
-	window := postLimit
-	if len(Languages()) > 1 {
-		window = postLimit * 4
-		if window < 60 {
-			window = 60
-		}
-	}
-	if err := s.db.WithContext(ctx).Where("published = ?", true).
-		Order("published_at DESC").Limit(window).Find(&posts).Error; err != nil {
-		return nil, err
-	}
-	if len(Languages()) > 1 {
-		kept := make([]Post, 0, postLimit)
-		for _, p := range posts {
-			if !pi18n.Published(p.Published, p.PublishedJSON, lang, siteLocales{}) {
-				continue
-			}
-			kept = append(kept, p)
-			if len(kept) == postLimit {
-				break
-			}
-		}
-		posts = kept
-	}
-	for i := range posts {
-		posts[i].localize(lang)
-	}
-	return &SiteData{Setting: setting, Navs: navs, Features: features, Posts: posts}, nil
-}
-
-// PublishedPostBy 取一篇已发布的新闻；未发布或不存在返回 gorm.ErrRecordNotFound。
-func (s *Service) PublishedPostBy(ctx context.Context, slug, lang string) (*Post, error) {
-	var row Post
-	err := s.db.WithContext(ctx).Where("slug = ? AND published = ?", slug, true).First(&row).Error
-	if err != nil {
-		return &row, err
-	}
-	// 整行已发布不等于每种语言都已发布：该语言未发布就当作不存在，让它走 404，
-	// 而不是把一篇中文页挂在 /ja/ 下面。
-	if !pi18n.Published(row.Published, row.PublishedJSON, lang, siteLocales{}) {
-		return nil, gorm.ErrRecordNotFound
-	}
-	row.localize(lang)
-	return &row, nil
-}
-
-// PublishedPageBy 取一篇已发布的自定义页。
-func (s *Service) PublishedPageBy(ctx context.Context, slug, lang string) (*Page, error) {
-	var row Page
-	err := s.db.WithContext(ctx).Where("slug = ? AND published = ?", slug, true).First(&row).Error
-	if err != nil {
-		return &row, err
-	}
-	if !pi18n.Published(row.Published, row.PublishedJSON, lang, siteLocales{}) {
-		return nil, gorm.ErrRecordNotFound
-	}
-	row.localize(lang)
-	return &row, nil
-}
-
-// ---- 媒体（logo / 封面小图） ----
-
-// 上传限制：只收位图（svg 可携带脚本，不当图片存储）；单文件上限 2MB。
-const mediaMaxBytes = 2 << 20
-
-var mediaMimes = map[string]bool{
-	"image/png": true, "image/jpeg": true, "image/webp": true, "image/gif": true,
-}
-
-// SaveMedia 校验并保存一张小图，返回可公开访问的 URL 路径。
-// 类型按内容嗅探判定（http.DetectContentType），不信任扩展名。
-func (s *Service) SaveMedia(ctx context.Context, data []byte) (*Media, error) {
-	if len(data) == 0 {
-		return nil, response.BadRequest("website.file_empty")
-	}
-	if len(data) > mediaMaxBytes {
-		return nil, response.BadRequest("website.image_too_large")
-	}
-	mime := http.DetectContentType(data)
-	if !mediaMimes[mime] {
-		return nil, response.BadRequest("website.image_type_unsupported")
-	}
-	m := Media{Mime: mime, Size: len(data), Data: data}
-	if err := s.db.WithContext(ctx).Create(&m).Error; err != nil {
-		return nil, err
-	}
-	return &m, nil
-}
-
-// MediaByID 取一个媒体文件（含内容）。
-func (s *Service) MediaByID(ctx context.Context, id idgen.ID) (*Media, error) {
-	var m Media
-	if err := s.db.WithContext(ctx).First(&m, "id = ?", int64(id)).Error; err != nil {
-		return nil, err
-	}
-	return &m, nil
-}
-
-// ---- sitemap ----
-
-// SitemapEntry 是一条 sitemap 记录；Loc 是站内路径，Lastmod 可空。
-type SitemapEntry struct {
-	Loc     string
-	Lastmod *time.Time
-	// Locales 是该 URL 已发布的语言码；nil = 语言完备（首页、列表、文档这类不随内容缺译的页）。
-	// 内容页必须给出，否则 sitemap 会为未发布的语言生成一条其实 404 的 alternate。
-	Locales []string
-}
-
-// visibleLocales 把 Locales 还原成配置顺序的 Language 列表；nil 表示不过滤。
-func (e SitemapEntry) visibleLocales(all []Language) []Language {
-	if e.Locales == nil {
-		return all
-	}
-	set := make(map[string]bool, len(e.Locales))
-	for _, c := range e.Locales {
-		set[c] = true
-	}
-	out := make([]Language, 0, len(e.Locales))
-	for _, l := range all {
-		if set[l.Code] {
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
-// publishedLocales 汇总这条内容实际已发布的语言码。
-func publishedLocales(published bool, publishedJSON string) []string {
-	vis := visibleLanguages(published, publishedJSON)
-	codes := make([]string, 0, len(vis))
-	for _, l := range vis {
-		codes = append(codes, l.Code)
-	}
-	return codes
-}
-
-// SitemapEntries 汇总官网全部已发布页面（首页、新闻列表、新闻、自定义页）。
-func (s *Service) SitemapEntries(ctx context.Context) ([]SitemapEntry, error) {
-	out := []SitemapEntry{{Loc: "/"}, {Loc: "/news"}}
-	var posts []Post
-	if err := s.db.WithContext(ctx).Where("published = ?", true).
-		Select("slug", "published_at", "updated_at", "published_json").Order("published_at DESC").Limit(1000).Find(&posts).Error; err != nil {
-		return nil, err
-	}
-	for _, p := range posts {
-		e := SitemapEntry{Loc: "/news/" + p.Slug, Lastmod: p.PublishedAt, Locales: publishedLocales(p.Published, p.PublishedJSON)}
-		if e.Lastmod == nil {
-			e.Lastmod = &p.UpdatedAt
-		}
-		out = append(out, e)
-	}
-	var pages []Page
-	if err := s.db.WithContext(ctx).Where("published = ?", true).
-		Select("slug", "updated_at", "published_json").Order("updated_at DESC").Limit(1000).Find(&pages).Error; err != nil {
-		return nil, err
-	}
-	for _, p := range pages {
-		out = append(out, SitemapEntry{
-			Loc: "/p/" + p.Slug, Lastmod: &p.UpdatedAt,
-			Locales: publishedLocales(p.Published, p.PublishedJSON),
-		})
-	}
-	return out, nil
-}
-
-// ---- 市场统计与评分 ----
-
-func ratingVoter(pluginID, ip string) string {
-	sum := sha256.Sum256([]byte(pluginID + "|" + ip))
-	return hex.EncodeToString(sum[:])
-}
-
-// MarketStats 返回所有插件的下载与评分汇总。
-func (s *Service) MarketStats(ctx context.Context) (map[string]MarketStat, error) {
-	var rows []MarketStat
-	if err := s.db.WithContext(ctx).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	out := make(map[string]MarketStat, len(rows))
-	for _, r := range rows {
-		out[r.PluginID] = r
-	}
-	return out, nil
-}
-
-// IncrementDownload 记录一次公开下载。失败只影响统计，不影响下载本身。
-func (s *Service) IncrementDownload(ctx context.Context, pluginID string) error {
-	return bumpMarketStat(s.db.WithContext(ctx), pluginID, 1, 0, 0)
-}
-
-// Rate 记录一次匿名评分：同一 IP 对同一插件只有一行，重复评分会替换旧分。
-func (s *Service) Rate(ctx context.Context, pluginID, ip string, score int) error {
-	if score < 1 || score > 5 {
-		return fmt.Errorf("评分必须在 1-5 之间")
-	}
-	voter := ratingVoter(pluginID, ip)
-	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var old MarketRating
-		err := tx.Where("plugin_id = ? AND voter = ?", pluginID, voter).First(&old).Error
-		switch {
-		case errors.Is(err, gorm.ErrRecordNotFound):
-			row := MarketRating{PluginID: pluginID, Voter: voter, Score: score}
-			if err := tx.Create(&row).Error; err != nil {
-				return err
-			}
-			return bumpMarketStat(tx, pluginID, 0, int64(score), 1)
-		case err != nil:
-			return err
-		case old.Score == score:
-			return nil
-		default:
-			// 先算增量：GORM 的 Update 会同步改写 old.Score，之后再算会得到 0。
-			delta := score - old.Score
-			if err := tx.Model(&old).Update("score", score).Error; err != nil {
-				return err
-			}
-			return bumpMarketStat(tx, pluginID, 0, int64(delta), 0)
-		}
-	})
-}
-
-// MyRating 返回该 IP 对插件的评分，0 表示未评分。
-func (s *Service) MyRating(ctx context.Context, pluginID, ip string) int {
-	var row MarketRating
-	err := s.db.WithContext(ctx).Select("score").
-		Where("plugin_id = ? AND voter = ?", pluginID, ratingVoter(pluginID, ip)).First(&row).Error
-	if err != nil {
-		return 0
-	}
-	return row.Score
-}
-
-// bumpMarketStat 原子累加统计；不存在时插入一行。
-func bumpMarketStat(db *gorm.DB, pluginID string, downloads, sum, count int64) error {
-	if downloads == 0 && sum == 0 && count == 0 {
-		return nil
-	}
-	row := MarketStat{PluginID: pluginID, Downloads: downloads, RatingSum: sum, RatingCount: count}
-	return db.Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "plugin_id"}},
-		DoUpdates: clause.Assignments(map[string]any{
-			"downloads":    gorm.Expr("downloads + ?", downloads),
-			"rating_sum":   gorm.Expr("rating_sum + ?", sum),
-			"rating_count": gorm.Expr("rating_count + ?", count),
-			"updated_at":   time.Now(),
-		}),
-	}).Create(&row).Error
-}
-
-// ---- 在线留言 ----
-
-// emailReg 比 net/mail 严格一档：ParseAddress 接受 a@b 这种无域名后缀的地址。
-var emailReg = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
-
-// CreateMessage 保存一条匿名留言。限流与蜜罐在 HTTP 层，这里只校验内容。
-func (s *Service) CreateMessage(ctx context.Context, f ContactForm, ip, ua string) (*Message, error) {
-	name := trimRunes(f.Name, 64)
-	email := trimRunes(f.Email, 128)
-	phone := trimRunes(f.Phone, 32)
-	content := trimRunes(f.Content, 2000)
-	if name == "" {
-		return nil, response.BadRequest("website.contact_name_required")
-	}
-	if _, err := mail.ParseAddress(email); err != nil || !emailReg.MatchString(email) {
-		return nil, response.BadRequest("website.contact_email_invalid")
-	}
-	if utf8.RuneCountInString(content) < 5 {
-		return nil, response.BadRequest("website.contact_content_short")
-	}
-	row := &Message{
-		Name: name, Email: email, Phone: phone, Content: content,
-		IP: trimLen(ip, 64), UA: trimLen(ua, 255),
-	}
-	if err := s.db.WithContext(ctx).Create(row).Error; err != nil {
-		return nil, err
-	}
-	return row, nil
-}
-
-// ListMessages 是后台留言列表：按时间倒序，可按未读与关键字筛。
-func (s *Service) ListMessages(ctx context.Context, q MessageQuery) ([]Message, int64, error) {
-	tx := s.db.WithContext(ctx).Model(&Message{})
-	if q.Unread {
-		tx = tx.Where("is_read = ?", false)
-	}
-	if kw := strings.TrimSpace(q.Keyword); kw != "" {
-		like := "%" + kw + "%"
-		tx = tx.Where("name LIKE ? OR email LIKE ? OR content LIKE ?", like, like, like)
-	}
-	var total int64
-	if err := tx.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	var rows []Message
-	if err := tx.Order("created_at DESC, id DESC").
-		Offset((q.Page - 1) * q.PageSize).Limit(q.PageSize).Find(&rows).Error; err != nil {
-		return nil, 0, err
-	}
-	return rows, total, nil
-}
-
-// UnreadMessages 返回未读数（后台页签角标用）。
-func (s *Service) UnreadMessages(ctx context.Context) (int64, error) {
-	var n int64
-	err := s.db.WithContext(ctx).Model(&Message{}).Where("is_read = ?", false).Count(&n).Error
-	return n, err
-}
-
-// SetMessageRead 标记已读/未读；留言不存在时返回 404（而不是静默成功）。
-func (s *Service) SetMessageRead(ctx context.Context, id idgen.ID, read bool) error {
-	res := s.db.WithContext(ctx).Model(&Message{}).Where("id = ?", int64(id)).Update("is_read", read)
+// DeleteFeatures 批量删除特性卡片，返回实际删除条数（语义同 DeletePages）。
+func (s *Service) DeleteFeatures(ctx context.Context, ids []idgen.ID) (int64, error) {
+	res := s.db.WithContext(ctx).Delete(&Feature{}, "id IN ?", int64IDs(ids))
 	if res.Error != nil {
-		return res.Error
+		return 0, res.Error
 	}
 	if res.RowsAffected == 0 {
-		return response.NotFound("website.message_not_found")
+		return 0, response.NotFound("website.feature_not_found")
 	}
-	return nil
-}
-
-// DeleteMessage 删除一条留言。
-func (s *Service) DeleteMessage(ctx context.Context, id idgen.ID) error {
-	res := s.db.WithContext(ctx).Delete(&Message{}, "id = ?", int64(id))
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return response.NotFound("website.message_not_found")
-	}
-	return nil
+	return res.RowsAffected, nil
 }

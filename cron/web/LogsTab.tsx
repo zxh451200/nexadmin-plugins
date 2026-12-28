@@ -1,19 +1,23 @@
 import { useState } from 'react'
-import { Eraser } from 'lucide-react'
+import { Download, Eraser, RotateCcw } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Can } from '@/framework/auth/Can'
+import { useAsyncJob } from '@/framework/hooks/use-async-job'
+import { useHeaderSort } from '@/framework/hooks/use-header-sort'
 import { DataTable, type Column } from '@/framework/components/DataTable'
+import { hasActiveFilterValues } from '@/framework/components/table/use-client-filter'
 import { DetailAction } from '@/framework/components/DetailAction'
 import { FilterBar } from '@/framework/components/FilterBar'
+import { OptionPicker } from '@/framework/components/OptionPicker'
 import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
 import { Badge } from '@/framework/ui/badge'
 import { Button } from '@/framework/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/framework/ui/select'
-import { useCleanLogs, useJobs, useLogDetail, useLogs, type CronLog, type LogQuery } from './api'
+import { Switch } from '@/framework/ui/switch'
+import { createLogExportJob, useCleanLogs, useJobs, useLogDetail, useLogs, useRunJob, type CronLog, type LogQuery } from './api'
 import { formatTime, statusVariant } from './format'
 
-const ALL = '__all'
 const STATUSES = ['running', 'success', 'failed'] as const
 
 function Snippet({ text, tone }: { text: string; tone?: 'error' }) {
@@ -129,31 +133,59 @@ function CleanDialog({ open, onOpenChange, jobId }: { open: boolean; onOpenChang
 }
 
 interface Props {
-  /** 从任务列表跳转过来时预置的任务筛选 */
-  jobId?: string
-  onJobChange: (jobId: string | undefined) => void
+  /** 从任务列表跳转过来时预置的任务筛选（多选数组） */
+  jobIds?: string[]
+  onJobsChange: (jobIds: string[] | undefined) => void
 }
 
-export function LogsTab({ jobId, onJobChange }: Props) {
+export function LogsTab({ jobIds, onJobsChange }: Props) {
   const { t, i18n } = useTranslation()
-  const [status, setStatus] = useState<string | undefined>()
-  const [applied, setApplied] = useState<string | undefined>()
+  const { start: startExportJob } = useAsyncJob()
+  const [status, setStatus] = useState<string[] | undefined>()
+  const [applied, setApplied] = useState<string[] | undefined>()
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
+  // 表头排序：与筛选分开存；默认最近执行在前（与后端回退一致）
+  const { sort, desc, sortProp } = useHeaderSort('started_at', true, () => setPage(1))
   const [detail, setDetail] = useState<string | null>(null)
   const [cleanOpen, setCleanOpen] = useState(false)
+  // 自动刷新：运行中恒 3s 紧盯，平时 10s 慢刷；可关
+  const [autoRefresh, setAutoRefresh] = useState(true)
 
-  const query: LogQuery = { jobId, status: applied, page, pageSize }
-  const { data, isLoading } = useLogs(query)
+  const query: LogQuery = { jobId: jobIds?.length ? jobIds.join(',') : undefined, status: applied?.length ? applied.join(',') : undefined, page, pageSize, sort, desc }
+  const { data, isLoading, isError, refetch, isFetching } = useLogs(query, autoRefresh)
   const { data: jobs } = useJobs({ page: 1, pageSize: 200 })
+  const runJob = useRunJob()
+
+  // 失败记录就地重跑：按该日志的任务再触发一次手动执行（正在运行会收到 409 提示）。
+  const onRerun = async (l: CronLog) => {
+    try {
+      await runJob.mutateAsync({ id: l.jobId })
+      toast.success(t('plugin_cron.rerun.started', { name: l.jobName }))
+    } catch {
+      toast.error(t('common.operateFailed'))
+    }
+  }
+
+  const onExport = async () => {
+    try {
+      // 统一走异步任务：提交后由 useAsyncJob 提示「已提交到导出中心」，
+      // 进度与下载都在导出中心看；创建失败的具体原因由请求层弹过，不再叠加。
+      await startExportJob(() =>
+        createLogExportJob({ jobId: jobIds?.length ? jobIds.join(',') : undefined, status: applied?.length ? applied.join(',') : undefined }),
+      )
+    } catch {
+      // 具体原因（筛选太宽等）请求层已经按服务端文案弹过了，这里不再叠一条更空的
+    }
+  }
 
   const columns: Column<CronLog>[] = [
-    { key: 'jobName', title: t('plugin_cron.fields.job'), mobile: 'title', render: (l) => <span className="font-medium text-foreground">{l.jobName}</span> },
+    { key: 'jobName', title: t('plugin_cron.fields.job'), sortKey: 'job_name', mobile: 'title', render: (l) => <span className="font-medium text-foreground">{l.jobName}</span> },
     { key: 'status', title: t('plugin_cron.fields.status'), mobile: 'sub', render: (l) => <Badge variant={statusVariant(l.status)}>{t(`plugin_cron.status.${l.status}`)}</Badge> },
     { key: 'trigger', title: t('plugin_cron.fields.trigger'), render: (l) => t(`plugin_cron.trigger.${l.trigger}`) },
-    { key: 'startedAt', title: t('plugin_cron.fields.startedAt'), render: (l) => <span className="num">{formatTime(l.startedAt, i18n.language)}</span> },
-    { key: 'costMs', title: t('plugin_cron.fields.costMs'), align: 'end', render: (l) => (l.status === 'running' ? '-' : <span className="num">{t('plugin_cron.ms', { value: l.costMs })}</span>) },
-    { key: 'attempts', title: t('plugin_cron.fields.attempts'), align: 'end', render: (l) => <span className="num">{l.attempts}</span> },
+    { key: 'startedAt', title: t('plugin_cron.fields.startedAt'), sortKey: 'started_at', render: (l) => <span className="num">{formatTime(l.startedAt, i18n.language)}</span> },
+    { key: 'costMs', title: t('plugin_cron.fields.costMs'), align: 'end', sortKey: 'cost_ms', render: (l) => (l.status === 'running' ? '-' : <span className="num">{t('plugin_cron.ms', { value: l.costMs })}</span>) },
+    { key: 'attempts', title: t('plugin_cron.fields.attempts'), align: 'end', sortKey: 'attempts', render: (l) => <span className="num">{l.attempts}</span> },
     { key: 'output', title: t('plugin_cron.fields.output'), render: (l) => <Snippet text={l.output} /> },
     { key: 'error', title: t('plugin_cron.fields.error'), render: (l) => <Snippet text={l.error} tone="error" /> },
   ]
@@ -168,48 +200,37 @@ export function LogsTab({ jobId, onJobChange }: Props) {
         onReset={() => {
           setStatus(undefined)
           setApplied(undefined)
-          onJobChange(undefined)
+          onJobsChange(undefined)
           setPage(1)
         }}
       >
-        <Select
-          value={jobId ?? ALL}
-          onValueChange={(v) => {
-            onJobChange(v === ALL ? undefined : v)
-            setPage(1)
-          }}
-        >
-          <SelectTrigger className="md:w-56" aria-label={t('plugin_cron.fields.job')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>{t('plugin_cron.all')}</SelectItem>
-            {(jobs?.list ?? []).map((j) => (
-              <SelectItem key={j.id} value={j.id}>
-                {j.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={status ?? ALL} onValueChange={(v) => setStatus(v === ALL ? undefined : v)}>
-          <SelectTrigger className="md:w-40" aria-label={t('plugin_cron.fields.status')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>{t('plugin_cron.all')}</SelectItem>
-            {STATUSES.map((s) => (
-              <SelectItem key={s} value={s}>
-                {t(`plugin_cron.status.${s}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <OptionPicker
+          title={t('plugin_cron.fields.job')}
+          value={jobIds ?? []}
+          onChange={onJobsChange}
+          options={(jobs?.list ?? []).map((j) => ({ value: j.id, label: j.name }))}
+          className="md:w-56"
+          placeholder={t('plugin_cron.fields.job')}
+        />
+        <OptionPicker
+          title={t('plugin_cron.fields.status')}
+          value={status ?? []}
+          onChange={(v) => setStatus(v.length ? v : undefined)}
+          options={STATUSES.map((s) => ({ value: s, label: t(`plugin_cron.status.${s}`) }))}
+          className="md:w-44"
+          placeholder={t('plugin_cron.fields.status')}
+        />
       </FilterBar>
       <DataTable
         columns={columns}
         data={data?.list ?? []}
         rowKey="id"
         loading={isLoading}
+        isError={isError}
+        onRetry={() => void refetch()}
+        retrying={isFetching}
+        hasFilters={hasActiveFilterValues({ jobId: query.jobId, status: query.status })}
+        sort={sortProp}
         columnSettingsKey="plugin-cron-logs"
         pagination={{
           page,
@@ -222,18 +243,48 @@ export function LogsTab({ jobId, onJobChange }: Props) {
         }}
         emptyText={t('plugin_cron.emptyLogs')}
         toolbar={
-          <Can perm="cron:clean">
-            <Button variant="outline" onClick={() => setCleanOpen(true)}>
-              <Eraser aria-hidden="true" />
-              {t('plugin_cron.btn.clean')}
-            </Button>
-          </Can>
+          <>
+            <label className="flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+              <Switch checked={autoRefresh} onCheckedChange={setAutoRefresh} aria-label={t('plugin_cron.autoRefresh')} />
+              {t('plugin_cron.autoRefresh')}
+            </label>
+            <Can perm="cron:log">
+              <Button variant="outline" onClick={() => void onExport()}>
+                <Download aria-hidden="true" />
+                {t('plugin_cron.btn.export')}
+              </Button>
+            </Can>
+            <Can perm="cron:clean">
+              <Button variant="outline" onClick={() => setCleanOpen(true)}>
+                <Eraser aria-hidden="true" />
+                {t('plugin_cron.btn.clean')}
+              </Button>
+            </Can>
+          </>
         }
-        rowActions={(l) => <DetailAction onClick={() => setDetail(l.id)} />}
+        rowActions={(l) => (
+          <>
+            {l.status === 'failed' ? (
+              <Can perm="cron:run">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t('plugin_cron.rerun.action')}
+                  disabled={runJob.isPending}
+                  onClick={() => void onRerun(l)}
+                >
+                  <RotateCcw className="size-4" aria-hidden="true" />
+                </Button>
+              </Can>
+            ) : null}
+            <DetailAction onClick={() => setDetail(l.id)} />
+          </>
+        )}
       />
 
       <LogDetailDialog id={detail} onClose={() => setDetail(null)} />
-      <CleanDialog open={cleanOpen} onOpenChange={setCleanOpen} jobId={jobId} />
+      <CleanDialog open={cleanOpen} onOpenChange={setCleanOpen} jobId={jobIds?.length ? jobIds.join(',') : undefined} />
     </div>
   )
 }

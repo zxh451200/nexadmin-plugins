@@ -8,21 +8,21 @@
 package formbuilder
 
 import (
+	"context"
 	"sync"
 
 	"github.com/gin-gonic/gin"
 
 	"nexadmin/core"
-	"nexadmin/core/job"
 	"nexadmin/core/plugin"
+	"nexadmin/core/tenant"
 )
 
 // 建表由运行时执行 plugins/formbuilder/migrations/<引擎>/*.sql（安装时 CLI 拷贝），插件自己不做迁移。
+var _ plugin.Starter = (*module)(nil)
+
 func init() {
-	plugin.Register(plugin.Plugin{
-		ID: "formbuilder", Name: "表单构建器", Version: "1.0.0", Edition: plugin.Pro,
-		Module: &module{},
-	})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 type module struct {
@@ -37,11 +37,23 @@ func (m *module) service(d *core.Deps) *Service {
 
 func (*module) Name() string { return "formbuilder" }
 
+func (*module) TenantTables() []tenant.Table {
+	return []tenant.Table{
+		{Name: "plg_formbuilder_form", Column: "tenant_id"},
+		{Name: "plg_formbuilder_version", Column: "tenant_id"},
+		{Name: "plg_formbuilder_submission", Column: "tenant_id"},
+	}
+}
+
 // Register 注册路由。r 已经是 /api/v1 且默认要求登录。固定路径写在 /:id 之前。
 func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	svc := m.service(d)
-	job.Register(JobType, svc.exportJob) // 导出中心任务处理器
 	routes(r, &handler{svc: svc})
+}
+
+func (m *module) Start(_ context.Context, d *core.Deps) error {
+	d.PluginRuntime.RegisterJob(JobType, m.service(d).exportJob)
+	return nil
 }
 
 // routes 注册全部接口（与 Register 分开，便于测试直接挂载到 gin 路由组上）。
@@ -53,6 +65,7 @@ func routes(r *gin.RouterGroup, h *handler) {
 	g.GET("/users", core.Perm("formbuilder:design"), h.users)
 	g.GET("/forms", core.Perm("formbuilder:design"), h.listForms)
 	g.POST("/forms", core.Perm("formbuilder:design"), h.createForm)
+	g.DELETE("/forms", core.Perm("formbuilder:design"), h.deleteForms)
 	g.POST("/forms/import", core.Perm("formbuilder:design"), h.importForm)
 	g.GET("/forms/:id", core.Perm("formbuilder:design"), h.getForm)
 	g.PUT("/forms/:id", core.Perm("formbuilder:design"), h.saveForm)
@@ -77,8 +90,8 @@ func routes(r *gin.RouterGroup, h *handler) {
 	g.GET("/forms/:id/submissions", core.Perm("formbuilder:submission"), h.listSubmissions)
 	g.GET("/forms/:id/submissions/:sid", core.Perm("formbuilder:submission"), h.getSubmission)
 	g.DELETE("/forms/:id/submissions/:sid", core.Perm("formbuilder:submission"), h.deleteSubmission)
+	g.DELETE("/forms/:id/submissions", core.Perm("formbuilder:submission"), h.deleteSubmissions)
 
 	// 导出
-	g.GET("/forms/:id/export", core.Perm("formbuilder:export"), h.exportSync)
 	g.POST("/forms/:id/export-job", core.Perm("formbuilder:export"), h.exportJobSubmit)
 }

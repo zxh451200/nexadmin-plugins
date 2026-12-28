@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
+import { DatePicker } from '@/framework/components/DatePicker'
 import { Button } from '@/framework/ui/button'
 import { Checkbox } from '@/framework/ui/checkbox'
 import { Input } from '@/framework/ui/input'
@@ -88,6 +89,18 @@ function RuleRow({ rule, refs, onChange, onRemove }: { rule: Leaf; refs: FormFie
   const { t } = useTranslation()
   const target = refs.find((f) => f.key === rule.field)
   const ops = target ? OPS_BY_TYPE[target.type] : []
+  const opLabels: Record<CondOp, string> = {
+    eq: t('plugin_formbuilder.ops.eq'),
+    ne: t('plugin_formbuilder.ops.ne'),
+    in: t('plugin_formbuilder.ops.in'),
+    contains: t('plugin_formbuilder.ops.contains'),
+    empty: t('plugin_formbuilder.ops.empty'),
+    notEmpty: t('plugin_formbuilder.ops.notEmpty'),
+    gt: t('plugin_formbuilder.ops.gt'),
+    gte: t('plugin_formbuilder.ops.gte'),
+    lt: t('plugin_formbuilder.ops.lt'),
+    lte: t('plugin_formbuilder.ops.lte'),
+  }
   return (
     <div className="flex flex-col gap-2 md:flex-row md:items-start">
       <Select
@@ -115,7 +128,7 @@ function RuleRow({ rule, refs, onChange, onRemove }: { rule: Leaf; refs: FormFie
         <SelectContent>
           {ops.map((op) => (
             <SelectItem key={op} value={op as string}>
-              {t(`plugin_formbuilder.ops.${op}`)}
+              {op ? opLabels[op] : null}
             </SelectItem>
           ))}
         </SelectContent>
@@ -177,10 +190,20 @@ function ValueInput({ target, rule, onChange }: { target: FormField; rule: Leaf;
     )
   }
   const numeric = target.type === 'number' || target.type === 'rating'
+  if (target.type === 'date') {
+    return (
+      <DatePicker
+        className="flex-1"
+        value={rule.value === undefined ? null : String(rule.value)}
+        onChange={(v) => onChange(v || undefined)}
+        ariaLabel={t('plugin_formbuilder.cond.value')}
+      />
+    )
+  }
   return (
     <Input
       className="flex-1"
-      type={numeric ? 'number' : target.type === 'date' ? 'date' : 'text'}
+      type={numeric ? 'number' : 'text'}
       aria-label={t('plugin_formbuilder.cond.value')}
       value={rule.value === undefined ? '' : String(rule.value)}
       onChange={(e) => onChange(numeric ? (e.target.value === '' ? undefined : Number(e.target.value)) : e.target.value)}

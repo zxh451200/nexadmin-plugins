@@ -1,14 +1,20 @@
 import { useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ShieldCheck, Settings2 } from 'lucide-react'
+import { Download, ShieldCheck, Settings2, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Can } from '@/framework/auth/Can'
+import { usePermission } from '@/framework/auth/usePermission'
+import { useConfirm } from '@/framework/components/ConfirmDialog'
 import { DataTable, type Column } from '@/framework/components/DataTable'
+import { hasActiveFilterValues } from '@/framework/components/table/use-client-filter'
+import { DateRangePicker, type DateRangeValue } from '@/framework/components/DateRangePicker'
 import { FilterBar } from '@/framework/components/FilterBar'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
 import { RequiredMark } from '@/framework/components/RequiredMark'
 import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
 import { SwitchRow } from '@/framework/components/SwitchField'
+import { OptionPicker } from '@/framework/components/OptionPicker'
+import { pageAfterDelete } from '@/framework/hooks/page-fallback'
 import { Badge } from '@/framework/ui/badge'
 import { Button } from '@/framework/ui/button'
 import { Card } from '@/framework/ui/card'
@@ -17,7 +23,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { useCountryNames } from '@/framework/components/CountrySelect'
 import {
   STATUSES,
+  exportVerifications,
   useConfig,
+  useDeleteVerifications,
   useParse,
   useSaveConfig,
   useVerifications,
@@ -77,7 +85,7 @@ function ConfigDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
   }
 
   return (
-    <ResponsiveDialog
+    <ResponsiveDialog side="right"
       open={open}
       onOpenChange={onOpenChange}
       size="md"
@@ -142,7 +150,7 @@ function ConfigDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
             />
             <span className="text-xs text-muted-foreground">{t('plugin_realname.secretHint')}</span>
           </label>
-          <div className="grid gap-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-3">
             <label className="flex flex-col gap-1 text-sm">
               <span>{t('plugin_realname.timeoutMs')}</span>
               <Input
@@ -171,6 +179,8 @@ function ConfigDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v:
 export default function RealnamePage() {
   const { t } = useTranslation()
   const countryName = useCountryNames()
+  const confirm = useConfirm()
+  const { has } = usePermission()
   const [name, setName] = useState('')
   const [number, setNumber] = useState('')
   const [remark, setRemark] = useState('')
@@ -179,11 +189,50 @@ export default function RealnamePage() {
   const parse = useParse()
   const verify = useVerify()
 
-  const [draft, setDraft] = useState<{ keyword?: string; status?: VerifyStatus; all?: '1' }>({})
-  const [filters, setFilters] = useState<{ keyword?: string; status?: VerifyStatus; all?: '1' }>({})
+  const [draft, setDraft] = useState<{ keyword?: string; status?: string[]; all?: '1'; range?: DateRangeValue }>({})
+  const [filters, setFilters] = useState<{ keyword?: string; status?: string; all?: '1'; range?: DateRangeValue }>({})
   const [page, setPage] = useState(1)
-  const [pageSize, setPageSize] = useState(20)
-  const { data, isLoading } = useVerifications({ ...filters, page, pageSize })
+  const [pageSize, setPageSize] = useState(10)
+  const { data, isLoading, isError, refetch, isFetching } = useVerifications({
+    keyword: filters.keyword, status: filters.status, all: filters.all,
+    from: filters.range?.from, to: filters.range?.to,
+    page, pageSize,
+  })
+  const del = useDeleteVerifications()
+  const [selected, setSelected] = useState<string[]>([])
+
+  async function onDelete(row: Verification) {
+    if (!(await confirm({ destructive: true, description: t('plugin_realname.deleteConfirm') }))) return
+    try {
+      const rows = data?.list ?? []
+      await del.mutateAsync([row.id])
+      setPage(pageAfterDelete(page, rows.length, 1))
+      toast.success(t('common.operateSuccess'))
+    } catch {
+      // 失败原因已由请求层统一提示。
+    }
+  }
+
+  async function onBatchDelete(ids: string[]) {
+    if (!(await confirm({ destructive: true, description: t('plugin_realname.deleteSelectedConfirm', { count: ids.length }) }))) return
+    try {
+      await del.mutateAsync(ids)
+      setPage(pageAfterDelete(page, data?.list?.length ?? 0, ids.length))
+      setSelected([])
+      toast.success(t('common.operateSuccess'))
+    } catch {
+      // 失败原因已由请求层统一提示。
+    }
+  }
+
+  async function onExport() {
+    try {
+      await exportVerifications({ keyword: filters.keyword, status: filters.status, from: filters.range?.from, to: filters.range?.to, all: filters.all })
+      toast.success(t('common.operateSuccess'))
+    } catch {
+      // 失败原因已由请求层统一提示。
+    }
+  }
 
   async function onParse() {
     if (!number.trim()) {
@@ -235,6 +284,7 @@ export default function RealnamePage() {
     { key: 'idType', title: t('plugin_realname.typeLabel'), mobile: 'hidden', render: (r) => t(`plugin_realname.kind.${r.idType}`, { defaultValue: r.idType }) },
     { key: 'status', title: t('plugin_realname.statusLabel'), render: (r) => <StatusBadge status={r.status} /> },
     { key: 'detail', title: t('plugin_realname.detail'), mobile: 'normal', render: renderDetail },
+    { key: 'remark', title: t('plugin_realname.remark'), mobile: 'hidden', render: (r) => r.remark || '-' },
     { key: 'provider', title: t('plugin_realname.provider'), mobile: 'hidden', render: (r) => r.provider || '-' },
     { key: 'operatorName', title: t('plugin_realname.operator'), mobile: 'hidden', render: (r) => r.operatorName || '-' },
     { key: 'createdAt', title: t('plugin_realname.time'), mobile: 'normal', render: (r) => formatTime(r.createdAt) },
@@ -248,7 +298,7 @@ export default function RealnamePage() {
         actions={
           <Can perm="realname:config">
             <Button variant="outline" onClick={() => setConfigOpen(true)}>
-              <Settings2 className="me-2 h-4 w-4" aria-hidden="true" />
+              <Settings2 aria-hidden="true" />
               {t('plugin_realname.configTitle')}
             </Button>
           </Can>
@@ -287,7 +337,7 @@ export default function RealnamePage() {
             <div className="flex flex-wrap items-center gap-2">
               <Can perm="realname:verify">
                 <Button type="submit" disabled={verify.isPending || !name.trim() || !number.trim()}>
-                  <ShieldCheck className="me-2 h-4 w-4" aria-hidden="true" />
+                  <ShieldCheck aria-hidden="true" />
                   {verify.isPending ? t('common.loading') : t('plugin_realname.submit')}
                 </Button>
               </Can>
@@ -370,7 +420,7 @@ export default function RealnamePage() {
 
       <FilterBar
         onSearch={() => {
-          setFilters(draft)
+          setFilters({ keyword: draft.keyword, status: draft.status?.length ? draft.status.join(',') : undefined, all: draft.all, range: draft.range })
           setPage(1)
         }}
         onReset={() => {
@@ -386,22 +436,14 @@ export default function RealnamePage() {
           placeholder={t('plugin_realname.searchPlaceholder')}
           aria-label={t('common.keyword')}
         />
-        <Select
-          value={draft.status ?? ALL}
-          onValueChange={(v) => setDraft((d) => ({ ...d, status: v === ALL ? undefined : (v as VerifyStatus) }))}
-        >
-          <SelectTrigger className="md:w-40" aria-label={t('plugin_realname.statusLabel')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>{t('plugin_realname.allStatuses')}</SelectItem>
-            {STATUSES.map((s) => (
-              <SelectItem key={s} value={s}>
-                {t(`plugin_realname.status.${s}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <OptionPicker
+          title={t('plugin_realname.statusLabel')}
+          value={draft.status ?? []}
+          onChange={(v) => setDraft((d) => ({ ...d, status: v.length ? v : undefined }))}
+          options={STATUSES.map((s) => ({ value: s, label: t(`plugin_realname.status.${s}`) }))}
+          className="md:w-44"
+          placeholder={t('plugin_realname.statusLabel')}
+        />
         <Select
           value={draft.all ?? FOLD}
           onValueChange={(v) => setDraft((d) => ({ ...d, all: v === ALL ? '1' : undefined }))}
@@ -414,6 +456,13 @@ export default function RealnamePage() {
             <SelectItem value={ALL}>{t('plugin_realname.dedupAll')}</SelectItem>
           </SelectContent>
         </Select>
+        <DateRangePicker
+          value={draft.range}
+          onChange={(range) => setDraft((d) => ({ ...d, range }))}
+          ariaLabel={t('plugin_realname.timeRange')}
+          className="md:w-60"
+          placeholder={t('plugin_realname.timeRange')}
+        />
       </FilterBar>
 
       <DataTable
@@ -421,7 +470,47 @@ export default function RealnamePage() {
         data={data?.list ?? []}
         rowKey="id"
         loading={isLoading}
+        isError={isError}
+        onRetry={() => void refetch()}
+        retrying={isFetching}
+        hasFilters={hasActiveFilterValues({
+          keyword: filters.keyword,
+          status: filters.status,
+          all: filters.all,
+          from: filters.range?.from,
+          to: filters.range?.to,
+        })}
         columnSettingsKey="plugin-realname-verifications"
+        toolbar={
+          <Button variant="outline" size="sm" onClick={() => void onExport()} disabled={isLoading}>
+            <Download className="me-1 size-4" aria-hidden="true" />
+            {t('plugin_realname.export')}
+          </Button>
+        }
+        selection={{ selected, onChange: setSelected }}
+        batchActions={(ids) => (
+          <Can perm="realname:delete">
+            <Button variant="destructive" size="sm" onClick={() => void onBatchDelete(ids)}>
+              <Trash2 className="me-1 size-4" aria-hidden="true" />
+              {t('plugin_realname.deleteSelected')}
+            </Button>
+          </Can>
+        )}
+        rowActions={
+          has('realname:delete')
+            ? (r) => (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t('common.delete')}
+                  onClick={() => void onDelete(r)}
+                >
+                  <Trash2 className="h-4 w-4 text-destructive" aria-hidden="true" />
+                </Button>
+              )
+            : undefined
+        }
         pagination={{
           page,
           pageSize,

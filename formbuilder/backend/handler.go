@@ -1,7 +1,6 @@
 package formbuilder
 
 import (
-	"bytes"
 	"io"
 	"net/http"
 	"strconv"
@@ -69,8 +68,10 @@ func (h *handler) ctxActor(c *gin.Context) Actor {
 // GET /forms?keyword=&status=&page=&pageSize=
 func (h *handler) listForms(c *gin.Context) {
 	page, size := response.ParsePage(c)
+	sortField, desc := response.ParseSort(c)
 	list, total, err := h.svc.ListForms(c.Request.Context(), FormQuery{
-		Keyword: strings.TrimSpace(c.Query("keyword")), Status: c.Query("status"), Page: page, PageSize: size,
+		Keyword: strings.TrimSpace(c.Query("keyword")), Status: response.ParseList(c.Query("status"), response.MaxFilterValues),
+		Sort: sortField, Desc: desc, Page: page, PageSize: size,
 	})
 	if err != nil {
 		response.Fail(c, err)
@@ -121,6 +122,18 @@ func (h *handler) deleteForm(c *gin.Context) {
 	if id, ok := paramID(c, "id"); ok {
 		respond(c, nil, h.svc.DeleteForm(c.Request.Context(), id))
 	}
+}
+
+// DELETE /forms?ids=1,2,3  批量删除：ids 缺失或任一项非法一律 400，绝不退化成"删全部"。
+// 护栏与单条一致，整批一个事务，返回体带实删条数供界面说实话。
+func (h *handler) deleteForms(c *gin.Context) {
+	ids, err := response.ParseIDsQuery(c)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	deleted, err := h.svc.DeleteForms(c.Request.Context(), ids)
+	respond(c, gin.H{"deleted": deleted}, err)
 }
 
 // POST /forms/import  请求体 = 导出的定义文件
@@ -272,10 +285,12 @@ func parseTime(s string, endOfDay bool) *time.Time {
 
 func subQuery(c *gin.Context, formID idgen.ID) SubQuery {
 	ver, _ := strconv.Atoi(c.Query("version"))
+	sortField, desc := response.ParseSort(c)
 	return SubQuery{
 		FormID: formID, Version: max(ver, 0), Username: strings.TrimSpace(c.Query("username")),
 		Field: c.Query("field"), Value: strings.TrimSpace(c.Query("value")),
 		From: parseTime(c.Query("from"), false), To: parseTime(c.Query("to"), true),
+		Sort: sortField, Desc: desc,
 	}
 }
 
@@ -322,6 +337,22 @@ func (h *handler) deleteSubmission(c *gin.Context) {
 	}
 }
 
+// DELETE /forms/:id/submissions?ids=1,2,3  批量删除提交：只在该表单的范围内删，
+// 混进其他表单的提交 ID 会让整批 404；ids 缺失或非法一律 400。
+func (h *handler) deleteSubmissions(c *gin.Context) {
+	id, ok := paramID(c, "id")
+	if !ok {
+		return
+	}
+	ids, err := response.ParseIDsQuery(c)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	deleted, err := h.svc.DeleteSubmissions(c.Request.Context(), id, ids)
+	respond(c, gin.H{"deleted": deleted}, err)
+}
+
 const xlsxContentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 // langOf 返回导出用的语言码。
@@ -334,21 +365,6 @@ func langOf(c *gin.Context) string {
 		return l
 	}
 	return core.DefaultLanguage().Code
-}
-
-// GET /forms/:id/export  同步导出（最多 MaxSyncExport 行，更多请用 export-job）
-func (h *handler) exportSync(c *gin.Context) {
-	id, ok := paramID(c, "id")
-	if !ok {
-		return
-	}
-	var buf bytes.Buffer
-	if _, err := h.svc.WriteExport(c.Request.Context(), &buf, subQuery(c, id), MaxSyncExport, langOf(c)); err != nil {
-		response.Fail(c, err)
-		return
-	}
-	c.Header("Content-Disposition", `attachment; filename="formbuilder-`+id.String()+`.xlsx"`)
-	c.Data(http.StatusOK, xlsxContentType, buf.Bytes())
 }
 
 // POST /forms/:id/export-job  提交到导出中心，返回任务 ID

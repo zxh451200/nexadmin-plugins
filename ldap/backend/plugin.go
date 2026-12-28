@@ -17,10 +17,7 @@ import (
 var _ = plugin.Starter(nil)
 
 func init() {
-	plugin.Register(plugin.Plugin{
-		ID: "ldap", Name: "LDAP/AD 登录", Version: "0.1.0", Edition: plugin.Free,
-		Module: &module{},
-	})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 // zapLog 把 *zap.Logger 适配成 Service 需要的最小日志面。
@@ -30,10 +27,6 @@ func (z zapLog) Warn(msg string, kv ...any)  { z.l.Sugar().Warnw(msg, kv...) }
 func (z zapLog) Error(msg string, kv ...any) { z.l.Sugar().Errorw(msg, kv...) }
 
 type module struct{}
-
-func (m *module) service(d *core.Deps) *Service {
-	return NewService(d.DB, zapLog{orDefault(d)})
-}
 
 func orDefault(d *core.Deps) *zap.Logger {
 	if d.Log == nil {
@@ -54,8 +47,8 @@ func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 
 	g := r.Group("/plugins/ldap")
 	g.GET("/config", core.Perm("ldap:list"), h.config)
-	g.PUT("/config", core.Perm("ldap:edit"), h.configSave)
-	g.POST("/test", core.Perm("ldap:edit"), h.test)
+	g.PUT("/config", core.Perm("ldap:edit"), core.RequirePlatform(), h.configSave)
+	g.POST("/test", core.Perm("ldap:edit"), core.RequirePlatform(), h.test)
 }
 
 var _ = auth.RegisteredPerms

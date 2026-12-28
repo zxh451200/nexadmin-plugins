@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, Sector, Tooltip, XAxis, YAxis } from 'recharts'
+import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, Sector, Tooltip, XAxis, YAxis } from 'recharts'
 import type { PieSectorDataItem } from 'recharts/types/polar/Pie'
 import { useTranslation } from 'react-i18next'
 import { ChartBox } from '@/framework/components/ChartBox'
@@ -72,11 +72,9 @@ function TableChart({ result, height }: { result: QueryResult; height: number })
 export function ChartView({ type, result, config, height, loading, error, className, showMetricLabel = true }: ChartViewProps) {
   const { t, i18n } = useTranslation()
   const compact = (n: number) => new Intl.NumberFormat(i18n.language, { notation: 'compact', maximumFractionDigits: 1 }).format(n)
-  const cart = useMemo(() => (result && (type === 'bar' || type === 'line') ? toCartesian(result) : null), [result, type])
+  const cart = useMemo(() => (result && (type === 'bar' || type === 'line' || type === 'area') ? toCartesian(result) : null), [result, type])
   const pie = useMemo(() => (result && type === 'pie' ? toPie(result) : []), [result, type])
   const metric = useMemo(() => (result && type === 'metric' ? toMetric(result) : null), [result, type])
-  // Recharts 默认只弹 Tooltip；hover 时把被指到的那一片推出来一圈，否则图表"点不动"。
-  const [activeSlice, setActiveSlice] = useState<number>()
   const cartKeys = useMemo(() => cart?.series.map((s) => s.key) ?? [], [cart])
   const pieNames = useMemo(() => pie.map((p) => p.name), [pie])
   const { hidden, formatter } = useLegendToggle(undefined, cartKeys)
@@ -92,7 +90,6 @@ export function ChartView({ type, result, config, height, loading, error, classN
 
   useEffect(() => {
     setPicked(null)
-    setActiveSlice(undefined)
   }, [result])
 
   if (loading && !result) return <Skeleton className={cn('w-full', className)} style={{ height }} />
@@ -117,6 +114,8 @@ export function ChartView({ type, result, config, height, loading, error, classN
     return c ? columnText(t, result.source, c) : builtinText(t, label)
   }
   if (type === 'metric' && metric) {
+    // 同环比徽标：变化率带方向色；上期无数据显示「无上期」，上期为 0 不显示百分比。
+    const cmp = result.compare
     return (
       <div className={cn('flex flex-col items-center justify-center gap-1', className)} style={{ height }}>
         {showMetricLabel ? <span className="text-sm text-muted-foreground">{colText('m0', metric.label)}</span> : null}
@@ -124,6 +123,32 @@ export function ChartView({ type, result, config, height, loading, error, classN
           {metric.value == null ? '-' : new Intl.NumberFormat(i18n.language).format(metric.value)}
           {config.unit ? <span className="ms-1 text-base font-normal text-muted-foreground">{builtinText(t, config.unit)}</span> : null}
         </span>
+        {cmp ? (
+          <span className="flex items-center gap-1 text-xs">
+            <span
+              className={cn(
+                'num rounded-full px-1.5 py-0.5',
+                cmp.deltaPct == null
+                  ? 'bg-muted text-muted-foreground'
+                  : cmp.deltaPct >= 0
+                    ? 'bg-success/10 text-success'
+                    : 'bg-destructive/10 text-destructive',
+              )}
+            >
+              {cmp.previous == null
+                ? t('plugin_report.compare.noPrevious')
+                : cmp.deltaPct == null
+                  ? '—'
+                  : `${cmp.deltaPct >= 0 ? '+' : ''}${cmp.deltaPct}%`}
+            </span>
+            <span className="text-muted-foreground">{t(`plugin_report.compare.${cmp.mode}`)}</span>
+            {cmp.previous != null ? (
+              <span className="num text-muted-foreground">
+                {t('plugin_report.compare.previous', { value: new Intl.NumberFormat(i18n.language).format(cmp.previous) })}
+              </span>
+            ) : null}
+          </span>
+        ) : null}
       </div>
     )
   }
@@ -140,7 +165,7 @@ export function ChartView({ type, result, config, height, loading, error, classN
         <button
           type="button"
           onClick={() => setPicked(null)}
-          className="absolute end-1 top-0 z-10 flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+          className="absolute inset-e-1 top-0 z-10 flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground"
         >
           {t('plugin_report.filteredBy', { name: picked })}
           <span aria-hidden="true">×</span>
@@ -151,6 +176,7 @@ export function ChartView({ type, result, config, height, loading, error, classN
         if (type === 'pie') {
           return (
             <PieChart width={width} height={h}>
+              {/* recharts 3：hover 激活由组件内部状态驱动，activeShape 自动生效 */}
               <Pie
                 data={visiblePie}
                 dataKey="value"
@@ -159,10 +185,7 @@ export function ChartView({ type, result, config, height, loading, error, classN
                 outerRadius="75%"
                 stroke="hsl(var(--card))"
                 paddingAngle={2}
-                activeIndex={activeSlice}
                 activeShape={(p: PieSectorDataItem) => <Sector {...p} outerRadius={Number(p.outerRadius) + 6} />}
-                onMouseEnter={(_, i) => setActiveSlice(i)}
-                onMouseLeave={() => setActiveSlice(undefined)}
               >
                 {visiblePie.map((p) => (
                   <Cell key={p.name} fill={colorAt(config.colors, pie.findIndex((o) => o.name === p.name))} />
@@ -174,7 +197,7 @@ export function ChartView({ type, result, config, height, loading, error, classN
                 iconSize={8}
                 wrapperStyle={{ fontSize: 12 }}
                 formatter={sliceFormatter}
-                inactiveColor="hsl(var(--muted-foreground))"
+                inactiveColor="hsl(var(--muted-foreground) / 0.55)"
               />
             </PieChart>
           )
@@ -193,7 +216,7 @@ export function ChartView({ type, result, config, height, loading, error, classN
                 iconSize={8}
                 wrapperStyle={{ fontSize: 12 }}
                 formatter={formatter}
-                inactiveColor="hsl(var(--muted-foreground))"
+                inactiveColor="hsl(var(--muted-foreground) / 0.55)"
               />
             ) : null}
           </>
@@ -234,6 +257,25 @@ export function ChartView({ type, result, config, height, loading, error, classN
               )
             })}
           </BarChart>
+        ) : type === 'area' ? (
+          <AreaChart {...common}>
+            {parts}
+            {series.map((s, i) => (
+              <Area
+                key={s.key}
+                dataKey={s.key}
+                name={colText(s.key, s.label)}
+                type="monotone"
+                stroke={colorAt(config.colors, i)}
+                fill={colorAt(config.colors, i)}
+                fillOpacity={0.18}
+                strokeWidth={2}
+                stackId={config.stacked ? 'a' : undefined}
+                dot={false}
+                hide={hidden.has(s.key)}
+              />
+            ))}
+          </AreaChart>
         ) : (
           <LineChart {...common}>
             {parts}

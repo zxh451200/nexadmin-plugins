@@ -11,6 +11,7 @@ import { Button } from '@/framework/ui/button'
 import { Switch } from '@/framework/ui/switch'
 import {
   useDeleteSource,
+  useDeleteSources,
   useSetEnabled,
   useSources,
   useTestConnection,
@@ -30,11 +31,13 @@ function address(s: IdentitySource) {
 export default function IdentityPage() {
   const { t } = useTranslation()
   const confirm = useConfirm()
-  const { data = [], isLoading } = useSources()
+  const { data = [], isLoading, isError, refetch, isFetching } = useSources()
   const setEnabled = useSetEnabled()
   const remove = useDeleteSource()
+  const removeBatch = useDeleteSources()
   const testConn = useTestConnection()
   const [formOpen, setFormOpen] = useState(false)
+  const [selected, setSelected] = useState<string[]>([])
   const [editing, setEditing] = useState<IdentitySource | null>(null)
   const [loginTest, setLoginTest] = useState<IdentitySource | null>(null)
 
@@ -42,8 +45,10 @@ export default function IdentityPage() {
     try {
       await fn()
       toast.success(t('common.operateSuccess'))
+      return true
     } catch {
       toast.error(t('common.operateFailed'))
+      return false
     }
   }
   const openForm = (s: IdentitySource | null) => {
@@ -52,7 +57,21 @@ export default function IdentityPage() {
   }
   const onDelete = async (s: IdentitySource) => {
     if (await confirm({ destructive: true, description: t('plugin_identity.deleteConfirm', { name: s.name }) })) {
-      await attempt(() => remove.mutateAsync(s.id))
+      const ok = await attempt(() => remove.mutateAsync(s.id))
+      if (ok) setSelected((x) => x.filter((id) => id !== s.id))
+    }
+  }
+
+  // 批量删除身份源：后端一条事务删点名的行，越权/不存在的 id 不计入实删数，
+  // 所以实删少于选中时要照实说，不能报「操作成功」。
+  const onDeleteBatch = async (ids: string[]) => {
+    if (!(await confirm({ destructive: true, description: t('plugin_identity.deleteBatchConfirm', { count: ids.length }) }))) return
+    try {
+      const { deleted } = await removeBatch.mutateAsync(ids)
+      setSelected([])
+      toast.success(deleted < ids.length ? t('plugin_identity.deletedPartial', { deleted, total: ids.length }) : t('common.operateSuccess'))
+    } catch {
+      toast.error(t('common.operateFailed'))
     }
   }
   const onTestConnection = async (s: IdentitySource) => {
@@ -76,7 +95,7 @@ export default function IdentityPage() {
   const columns: Column<IdentitySource>[] = [
     { key: 'name', title: t('plugin_identity.fields.name'), mobile: 'title', render: (s) => <span className="font-medium text-foreground">{s.name}</span> },
     { key: 'type', title: t('plugin_identity.fields.type'), mobile: 'sub', render: (s) => <Badge variant="outline">{t(`plugin_identity.type.${s.type}`)}</Badge> },
-    { key: 'address', title: t('plugin_identity.fields.address'), render: (s) => <code className="break-all rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{address(s)}</code> },
+    { key: 'address', title: t('plugin_identity.fields.address'), render: (s) => <code className="[overflow-wrap:anywhere] rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{address(s)}</code> },
     {
       key: 'directorySync',
       title: t('plugin_identity.sync.title'),
@@ -101,8 +120,8 @@ export default function IdentityPage() {
       render: (s) =>
         s.type === 'cas' && s.entryUrl ? (
           <div className="flex min-w-0 items-center gap-1">
-            <code className="min-w-0 break-all rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{s.entryUrl}</code>
-            <Button variant="ghost" size="icon" aria-label={t('plugin_identity.copyEntry')} title={t('plugin_identity.copyEntry')} onClick={() => void copy(s.entryUrl ?? '')}>
+            <code className="min-w-0 [overflow-wrap:anywhere] rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{s.entryUrl}</code>
+            <Button variant="ghost" size="icon" className="size-10 md:size-8" aria-label={t('plugin_identity.copyEntry')} title={t('plugin_identity.copyEntry')} onClick={() => void copy(s.entryUrl ?? '')}>
               <Copy aria-hidden="true" />
             </Button>
           </div>
@@ -120,6 +139,9 @@ export default function IdentityPage() {
         data={data}
         rowKey="id"
         loading={isLoading}
+        isError={isError}
+        onRetry={() => void refetch()}
+        retrying={isFetching}
         columnSettingsKey="plugin-identity-sources"
         pagination={false}
         emptyText={t('plugin_identity.empty')}
@@ -131,6 +153,15 @@ export default function IdentityPage() {
             </Button>
           </Can>
         }
+        selection={{ selected, onChange: setSelected }}
+        batchActions={(ids) => (
+          <Can perm="identity:edit">
+            <Button variant="destructive" size="sm" onClick={() => void onDeleteBatch(ids)}>
+              <Trash2 aria-hidden="true" />
+              {t('common.delete')}
+            </Button>
+          </Can>
+        )}
         rowActions={(s) => (
           <>
             <Can perm="identity:test">

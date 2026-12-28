@@ -48,7 +48,7 @@ export function RuleFormDialog({ open, onOpenChange, editing }: Props) {
   }
 
   return (
-    <ResponsiveDialog
+    <ResponsiveDialog side="right"
       open={open}
       onOpenChange={onOpenChange}
       size="md"
@@ -91,10 +91,11 @@ export function RuleFormDialog({ open, onOpenChange, editing }: Props) {
         </div>
         <FormGridFull>
           <div className="flex flex-col gap-2">
-            <Label htmlFor="sec-rule-cidr">{t('plugin_security.ip.cidr')}</Label>
+            <Label htmlFor="sec-rule-cidr" required>{t('plugin_security.ip.cidr')}</Label>
             <Input
               id="sec-rule-cidr"
               className="font-mono"
+              aria-invalid={!!error}
               value={v.cidr}
               onChange={(e) => setV((s) => ({ ...s, cidr: e.target.value }))}
               placeholder="203.0.113.0/24, 2001:db8::/32"

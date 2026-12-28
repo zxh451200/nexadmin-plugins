@@ -21,16 +21,14 @@ import (
 	"nexadmin/core/auth"
 	"nexadmin/core/plugin"
 	"nexadmin/core/response"
+	"nexadmin/core/tenant"
 	"nexadmin/pkg/idgen"
 )
 
 var _ plugin.Starter = (*module)(nil)
 
 func init() {
-	plugin.Register(plugin.Plugin{
-		ID: "security", Name: "高级安全", Version: "1.0.0", Edition: plugin.Pro,
-		Module: &module{},
-	})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 type module struct {
@@ -78,6 +76,15 @@ func (m *module) install(d *core.Deps) {
 
 func (*module) Name() string { return "security" }
 
+func (*module) TenantTables() []tenant.Table {
+	return []tenant.Table{
+		{Name: "plg_security_totp", Column: "tenant_id"},
+		{Name: "plg_security_recovery", Column: "tenant_id"},
+		{Name: "plg_security_policy", Column: "tenant_id"},
+		{Name: "plg_security_ip_rule", Column: "tenant_id"},
+	}
+}
+
 // Register 注册路由，并把门与前置检查挂到 d.Auth。
 func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	m.install(d)
@@ -112,6 +119,8 @@ func mount(r *gin.RouterGroup, h *handler) {
 	g.PUT("/ip-rules/:id", core.Perm("security:ip:edit"), h.updateRule)
 	g.PUT("/ip-rules/:id/enabled", core.Perm("security:ip:edit"), h.setRuleEnabled)
 	g.DELETE("/ip-rules/:id", core.Perm("security:ip:edit"), h.deleteRule)
+	// 批量删：复用单条删除的 security:ip:edit，不新增权限点
+	g.DELETE("/ip-rules", core.Perm("security:ip:edit"), h.deleteRules)
 	g.GET("/logs", core.Perm("security:log"), h.listLogs)
 }
 

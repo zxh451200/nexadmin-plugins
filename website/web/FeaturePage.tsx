@@ -9,7 +9,7 @@ import {
   LocaleFormActions,
   LocaleFormProvider,
   LocalizedField,
-  LocaleSwitcher,
+  LocaleFormHeader,
   SharedFieldShell,
   useLocaleForm,
   useSharedField,
@@ -17,18 +17,20 @@ import {
 } from '@/framework/components/i18n'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
 import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
+import { SwitchRow } from '@/framework/components/SwitchField'
 import { OptionList } from '@/framework/components/pickers/OptionList'
 import { PickerShell } from '@/framework/components/pickers/PickerShell'
 import { PickerTrigger } from '@/framework/components/pickers/PickerTrigger'
 import { Badge } from '@/framework/ui/badge'
 import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
-import { Switch } from '@/framework/ui/switch'
 import { EditorSchemaGate } from './EditorSchemaGate'
+import { ThemeCapNote, useThemeCap } from './ThemeCapNotice'
 import TranslationStatus from './TranslationStatus'
 import {
   translateContent,
   useDeleteFeature,
+  useDeleteFeatures,
   useFeatureIcons,
   useFeatures,
   useI18nSchema,
@@ -45,7 +47,7 @@ function FeatureIconSvg({ paths, className }: { paths: string; className?: strin
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.6}
+      strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
@@ -117,21 +119,29 @@ function FeatureFormBody({ onOpenChange, editing }: { onOpenChange: (v: boolean)
   const { data: icons = [], isLoading: iconsLoading } = useFeatureIcons()
   const lf = useLocaleForm()
   const { disabled: sharedDisabled } = useSharedField()
-  const [icon, setIcon] = useState(editing?.icon ?? 'building')
-  const [sort, setSort] = useState(editing?.sort ?? 0)
+  // 图标默认取下拉的第一项，避免前端硬编码图标名与后端集合改名后对不上。
+  const [icon, setIcon] = useState(editing?.icon ?? '')
+  // 排序留字符串中间态：Number() 直转会让清空/负号输入瞬间跳成 0。
+  const [sortText, setSortText] = useState(String(editing?.sort ?? 0))
   const [enabled, setEnabled] = useState(editing?.enabled ?? true)
+  // 必填校验的行内提示状态：提交未过时点亮，下次提交重验（toast 仍是快捷反馈）
+  const [titleMissing, setTitleMissing] = useState(false)
+  const resolvedIcon = icon || icons[0]?.name || ''
+  const sort = Math.trunc(Number(sortText)) || 0
 
   const submit = async () => {
     const base = lf.baseValues()
     if (!(base.title ?? '').trim()) {
+      setTitleMissing(true)
       toast.error(t('plugin_website.feature.required'))
       return
     }
+    setTitleMissing(false)
     try {
       await save.mutateAsync({
         id: editing?.id,
         data: {
-          icon,
+          icon: resolvedIcon,
           sort,
           enabled,
           // 行上的裸列永远存原文；feature 不可按语言发布，只回传 i18nJson
@@ -152,25 +162,24 @@ function FeatureFormBody({ onOpenChange, editing }: { onOpenChange: (v: boolean)
       open
       onOpenChange={onOpenChange}
       title={editing ? t('plugin_website.feature.edit') : t('plugin_website.feature.create')}
+      side="right"
       className="space-y-4"
       footer={
         <>
           <Button variant="outline" onClick={() => onOpenChange(false)}>{t('common.cancel')}</Button>
-          <Button onClick={() => void submit()}>{t('common.save')}</Button>
+          <Button disabled={save.isPending} onClick={() => void submit()}>{t('common.save')}</Button>
         </>
       }
     >
-      <div className="flex items-center justify-between gap-2 pb-1">
-        <LocaleSwitcher />
-        <span className="text-xs text-muted-foreground">{t('plugin_website.i18n.switchHint')}</span>
-      </div>
+      <LocaleFormHeader hint={t('plugin_website.i18n.switchHint')} />
       <div className="flex flex-col gap-3">
         <LocalizedField fieldKey="title" required />
+        {titleMissing ? <p className="text-xs text-destructive">{t('plugin_website.feature.required')}</p> : null}
         <LocalizedField fieldKey="description" />
         <SharedFieldShell labelKey="plugin_website.fields.featureIcon">
           <FeatureIconSelect
             ariaLabel={t('plugin_website.fields.featureIcon')}
-            value={icon}
+            value={resolvedIcon}
             onChange={setIcon}
             icons={icons}
             loading={iconsLoading}
@@ -180,14 +189,18 @@ function FeatureFormBody({ onOpenChange, editing }: { onOpenChange: (v: boolean)
         <SharedFieldShell labelKey="plugin_website.fields.sort">
           <Input
             type="number"
-            value={sort}
+            step={1}
+            value={sortText}
             disabled={sharedDisabled}
-            onChange={(e) => setSort(Number(e.target.value) || 0)}
+            onChange={(e) => setSortText(e.target.value)}
           />
         </SharedFieldShell>
-        <SharedFieldShell labelKey="plugin_website.fields.enabled" className="flex-row items-center justify-between">
-          <Switch checked={enabled} disabled={sharedDisabled} onCheckedChange={setEnabled} />
-        </SharedFieldShell>
+        <SwitchRow
+          label={t('plugin_website.fields.enabled')}
+          checked={enabled}
+          disabled={sharedDisabled}
+          onCheckedChange={setEnabled}
+        />
         <LocaleFormActions />
       </div>
     </ResponsiveDialog>
@@ -232,17 +245,26 @@ export default function FeaturePage() {
   const confirm = useConfirm()
   // 预取字段 schema：点「新建/编辑」时直接命中缓存，不再先闪一个加载弹窗。
   useI18nSchema('feature')
-  const { data: features = [], isLoading } = useFeatures()
+  const { data: features = [], isLoading, isError, refetch, isFetching } = useFeatures()
   const { data: icons = [] } = useFeatureIcons()
+  const { capOk, themeLabel } = useThemeCap()
   const remove = useDeleteFeature()
+  const removeBatch = useDeleteFeatures()
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<FeatureItem | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
 
-  const onDelete = async (row: FeatureItem) => {
-    if (await confirm({ destructive: true, description: t('plugin_website.feature.deleteConfirm', { name: row.title }) })) {
+  const onDelete = async (target: FeatureItem | FeatureItem[]) => {
+    const list = Array.isArray(target) ? target : [target]
+    const description = Array.isArray(target)
+      ? t('plugin_website.feature.deleteBatchConfirm', { count: list.length })
+      : t('plugin_website.feature.deleteConfirm', { name: list[0].title })
+    if (await confirm({ destructive: true, description })) {
       try {
-        await remove.mutateAsync(row.id)
+        if (Array.isArray(target)) await removeBatch.mutateAsync(list.map((r) => r.id))
+        else await remove.mutateAsync(list[0].id)
         toast.success(t('common.operateSuccess'))
+        setSelected((s) => s.filter((id) => !list.some((r) => r.id === id)))
       } catch {
         toast.error(t('common.operateFailed'))
       }
@@ -269,13 +291,29 @@ export default function FeaturePage() {
   return (
     <PageContainer>
       <PageHeader title={t('plugin_website.feature.title')} description={t('plugin_website.feature.desc')} />
+      {capOk('features') ? null : (
+        <ThemeCapNote text={t('plugin_website.settings.capUnsupported', { theme: themeLabel, what: t('plugin_website.feature.title') })} />
+      )}
       <DataTable
         columns={columns}
         data={features}
         rowKey="id"
         loading={isLoading}
+        isError={isError}
+        onRetry={() => void refetch()}
+        retrying={isFetching}
+        total={features.length}
         columnSettingsKey="plugin-website-features"
         emptyText={t('plugin_website.empty')}
+        selection={{ selected, onChange: setSelected }}
+        batchActions={(ids) => (
+          <Can perm="website:feature">
+            <Button variant="destructive" size="sm" onClick={() => void onDelete(features.filter((f) => ids.includes(f.id)))}>
+              <Trash2 aria-hidden="true" />
+              {t('common.delete')}
+            </Button>
+          </Can>
+        )}
         toolbar={
           <Can perm="website:feature">
             <Button onClick={() => { setEditing(null); setFormOpen(true) }}>

@@ -15,6 +15,7 @@ import (
 	"nexadmin/core"
 	"nexadmin/core/event"
 	"nexadmin/core/plugin"
+	"nexadmin/core/tenant"
 )
 
 // 建表由运行时执行 plugins/imports/migrations/<引擎>/*.sql(安装时 CLI 拷贝),插件自己不做迁移。
@@ -22,10 +23,7 @@ var _ plugin.Starter = (*module)(nil)
 
 func init() {
 	event.Register(CatalogInfos()...)
-	plugin.Register(plugin.Plugin{
-		ID: "imports", Name: "导入中心", Version: "0.1.0", Edition: plugin.Free,
-		Module: &module{},
-	})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 // zapLog 把 *zap.Logger 适配成 Service 需要的最小日志面。
@@ -53,6 +51,10 @@ func (m *module) service(d *core.Deps) *Service {
 
 func (*module) Name() string { return "imports" }
 
+func (*module) TenantTables() []tenant.Table {
+	return []tenant.Table{{Name: "plg_imports_job", Column: "tenant_id"}}
+}
+
 // Register 注册路由，并收集实现了 SourceProvider 的业务模块。
 func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	collect(d.Modules, d.DB, func(msg string, err error) {
@@ -60,7 +62,7 @@ func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 			d.Log.Sugar().Warnw(msg, "err", err.Error())
 		}
 	})
-	h := &handler{svc: m.service(d)}
+	h := &handler{svc: m.service(d), db: d.DB}
 	h.Register(r, d)
 }
 

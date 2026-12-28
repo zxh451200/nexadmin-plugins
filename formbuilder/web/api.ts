@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { http, api } from '@/framework/request/http'
+import { api } from '@/framework/request/http'
 import type { Page, PageQuery } from '@/framework/request/types'
 
 export type FieldType =
@@ -229,6 +229,15 @@ export function useDeleteForm() {
   return useMutation({ mutationFn: (id: string) => api.del(`${BASE}/forms/${id}`), onSuccess: invalidate })
 }
 
+/** 批量删除表单：ids 走查询参数（?ids=1,2,3），后端整批一个事务，返回实删条数 */
+export function useDeleteForms() {
+  const invalidate = useInvalidate()
+  return useMutation({
+    mutationFn: (ids: string[]) => api.del<{ deleted: number }>(`${BASE}/forms`, { ids: ids.join(',') }),
+    onSuccess: invalidate,
+  })
+}
+
 export function usePublish() {
   const invalidate = useInvalidate()
   return useMutation({ mutationFn: (id: string) => api.post<FormDetail>(`${BASE}/forms/${id}/publish`), onSuccess: invalidate })
@@ -376,20 +385,20 @@ export function useDeleteSubmission() {
   })
 }
 
-/** 提交到导出中心；返回任务 ID */
+/** 批量删除某表单下的提交：删除范围始终限定在该表单，混进其他表单的 id 会让整批失败 */
+export function useDeleteSubmissions() {
+  const invalidate = useInvalidate()
+  return useMutation({
+    mutationFn: ({ formId, ids }: { formId: string; ids: string[] }) =>
+      api.del<{ deleted: number }>(`${BASE}/forms/${formId}/submissions`, { ids: ids.join(',') }),
+    onSuccess: invalidate,
+  })
+}
+
+/** 提交到导出中心；返回任务 ID，进度与下载见导出中心 */
 export function useExportJob() {
   return useMutation({
     mutationFn: ({ id, query }: { id: string; query: SubmissionQuery }) =>
       api.post<{ id: string }>(`${BASE}/forms/${id}/export-job`, undefined, { params: query }),
   })
-}
-
-/** 直接导出 xlsx（行数有上限，超出请用导出中心） */
-export async function downloadXlsx(id: string, name: string, query: SubmissionQuery) {
-  const res = await http.get<unknown>(`${BASE}/forms/${id}/export`, { params: query, responseType: 'blob' })
-  if (res.data instanceof Blob) {
-    saveBlob(res.data, `${name || 'form'}.xlsx`)
-    return
-  }
-  saveBlob(new Blob([JSON.stringify(res.data, null, 2)], { type: 'application/json' }), `${name || 'form'}.mock.json`)
 }

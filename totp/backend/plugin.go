@@ -5,27 +5,46 @@
 package totp
 
 import (
+	"context"
+
 	"github.com/gin-gonic/gin"
 
 	"nexadmin/core"
+	"nexadmin/core/auth"
 	"nexadmin/core/plugin"
+	"nexadmin/core/tenant"
+	"nexadmin/pkg/idgen"
 )
 
 // 建表由运行时执行 plugins/totp/migrations/<引擎>/*.sql(安装时 CLI 拷贝),插件自己不做迁移。
 var _ = plugin.Starter(nil)
 
 func init() {
-	plugin.Register(plugin.Plugin{
-		ID: "totp", Name: "两步验证", Version: "0.1.0", Edition: plugin.Free,
-		Module: &module{},
-	})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 type module struct{}
 
-func (m *module) service(d *core.Deps) *Service { return NewService(d.DB) }
+func (m *module) service(d *core.Deps) *Service {
+	var reauth ReauthFn
+	if d.Auth != nil && d.Auth.Provider() != nil {
+		if v, ok := d.Auth.Provider().(auth.PasswordVerifier); ok {
+			reauth = func(ctx context.Context, uid uint64, password string) error {
+				return v.VerifyPassword(ctx, idgen.ID(uid), password)
+			}
+		}
+	}
+	return NewService(d.DB, d.Cache, reauth)
+}
 
 func (*module) Name() string { return "totp" }
+
+func (*module) TenantTables() []tenant.Table {
+	return []tenant.Table{
+		{Name: "plg_totp_secret", Column: "tenant_id"},
+		{Name: "plg_totp_recovery", Column: "tenant_id"},
+	}
+}
 
 // Register 注册个人中心路由(登录即可,不挂权限点——自己的数据自己读写),
 // 并把 LoginGate 挂到框架登录链。
@@ -41,4 +60,5 @@ func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	g.POST("/enroll", h.enroll)
 	g.POST("/confirm", h.confirm)
 	g.POST("/disable", h.disable)
+	g.POST("/recovery-codes", h.regenRecovery)
 }

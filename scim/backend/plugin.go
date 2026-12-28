@@ -19,12 +19,20 @@ import (
 )
 
 func init() {
-	plugin.Register(plugin.Plugin{ID: "scim", Name: "SCIM 用户同步", Version: "1.0.0", Edition: plugin.Pro, Module: &module{}})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 type module struct{}
 
 func (*module) Name() string { return "scim" }
+
+func (*module) TenantTables() []tenant.Table {
+	return []tenant.Table{
+		{Name: "plg_scim_token", Column: "tenant_id"},
+		{Name: "plg_scim_group", Column: "tenant_id"},
+		{Name: "plg_scim_group_member", Column: "tenant_id"},
+	}
+}
 
 func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	s := &service{db: d.DB}
@@ -115,6 +123,7 @@ func (s *service) bearer() gin.HandlerFunc {
 				c.Header("WWW-Authenticate", "Bearer")
 				scimError(c, 401, "invalid credentials")
 			} else {
+				_ = c.Error(err)
 				scimError(c, 500, "credential store unavailable")
 			}
 			c.Abort()

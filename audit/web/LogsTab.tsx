@@ -1,28 +1,31 @@
 import { useState } from 'react'
+import { useHeaderSort } from '@/framework/hooks/use-header-sort'
 import { Eraser } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { Can } from '@/framework/auth/Can'
 import { DataTable, type Column } from '@/framework/components/DataTable'
+import { hasActiveFilterValues } from '@/framework/components/table/use-client-filter'
 import { DetailAction } from '@/framework/components/DetailAction'
 import { DateRangePicker, type DateRangeValue } from '@/framework/components/DateRangePicker'
+import { ExportCsvButton, type CsvColumn } from '@/framework/components/export/ExportCsvButton'
 import { FilterBar } from '@/framework/components/FilterBar'
+import { OptionPicker } from '@/framework/components/OptionPicker'
 import { ResponsiveDialog } from '@/framework/components/ResponsiveDialog'
 import { Badge } from '@/framework/ui/badge'
 import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/framework/ui/select'
-import { useCleanLogs, useLogDetail, useLogs, useLogTables, type AuditAction, type AuditLog, type LogQuery } from './api'
+import { fetchAuditLogsForExport, useCleanLogs, useLogDetail, useLogs, useLogTables, type AuditAction, type AuditLog, type LogQuery } from './api'
 import { DiffView } from './DiffView'
 import { actionVariant, formatTime } from './format'
 
-const ALL = '__all'
 const ACTIONS: AuditAction[] = ['create', 'update', 'delete']
 
 interface Draft {
-  table?: string
+  table?: string[]
   operator?: string
-  action?: string
+  action?: string[]
   range: DateRangeValue
 }
 
@@ -132,27 +135,38 @@ export function LogsTab() {
   const [applied, setApplied] = useState<Draft>({ range: {} })
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
+  // 表头排序：与筛选分开存；默认最新在前（与后端回退一致）
+  const { sort, desc, sortProp } = useHeaderSort('created_at', true, () => setPage(1))
   const [detail, setDetail] = useState<string | null>(null)
   const [cleanOpen, setCleanOpen] = useState(false)
 
-  const query: LogQuery = {
-    table: applied.table,
+  const exportQuery = {
+    table: applied.table?.length ? applied.table.join(',') : undefined,
     operator: applied.operator?.trim() || undefined,
-    action: applied.action,
+    action: applied.action?.length ? applied.action.join(',') : undefined,
     from: applied.range.from,
     to: applied.range.to,
-    page,
-    pageSize,
   }
-  const { data, isLoading } = useLogs(query)
+  const query: LogQuery = { ...exportQuery, page, pageSize, sort, desc }
+  const { data, isLoading, isError, refetch, isFetching } = useLogs(query)
   const { data: tables } = useLogTables()
 
+  // 导出当前筛选下的全部记录（服务端封顶 20000 行）；列与列表一致。
+  const exportColumns: CsvColumn<AuditLog>[] = [
+    { header: t('plugin_audit.fields.time'), value: (l) => formatTime(l.createdAt, i18n.language) },
+    { header: t('plugin_audit.fields.table'), value: (l) => l.table },
+    { header: t('plugin_audit.fields.rowPk'), value: (l) => l.rowPk },
+    { header: t('plugin_audit.fields.action'), value: (l) => t(`plugin_audit.action.${l.action}`) },
+    { header: t('plugin_audit.fields.operator'), value: (l) => operatorLabel(l) },
+    { header: t('plugin_audit.fields.changedFields'), value: (l) => l.fields },
+  ]
+
   const columns: Column<AuditLog>[] = [
-    { key: 'createdAt', title: t('plugin_audit.fields.time'), mobile: 'sub', render: (l) => <span className="num">{formatTime(l.createdAt, i18n.language)}</span> },
-    { key: 'table', title: t('plugin_audit.fields.table'), mobile: 'title', render: (l) => <span className="font-mono text-xs font-medium text-foreground">{l.table}</span> },
+    { key: 'createdAt', title: t('plugin_audit.fields.time'), sortKey: 'created_at', mobile: 'sub', render: (l) => <span className="num">{formatTime(l.createdAt, i18n.language)}</span> },
+    { key: 'table', title: t('plugin_audit.fields.table'), sortKey: 'table_name', mobile: 'title', render: (l) => <span className="font-mono text-xs font-medium text-foreground">{l.table}</span> },
     { key: 'rowPk', title: t('plugin_audit.fields.rowPk'), render: (l) => <span className="num font-mono text-xs">{l.rowPk}</span> },
-    { key: 'action', title: t('plugin_audit.fields.action'), render: (l) => <Badge variant={actionVariant(l.action)}>{t(`plugin_audit.action.${l.action}`)}</Badge> },
-    { key: 'operator', title: t('plugin_audit.fields.operator'), render: (l) => operatorLabel(l) },
+    { key: 'action', title: t('plugin_audit.fields.action'), sortKey: 'action', render: (l) => <Badge variant={actionVariant(l.action)}>{t(`plugin_audit.action.${l.action}`)}</Badge> },
+    { key: 'operator', title: t('plugin_audit.fields.operator'), sortKey: 'operator_name', render: (l) => operatorLabel(l) },
     {
       key: 'fields',
       title: t('plugin_audit.fields.changedFields'),
@@ -177,19 +191,14 @@ export function LogsTab() {
           setPage(1)
         }}
       >
-        <Select value={draft.table ?? ALL} onValueChange={(v) => setDraft({ ...draft, table: v === ALL ? undefined : v })}>
-          <SelectTrigger className="md:w-52" aria-label={t('plugin_audit.fields.table')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>{t('plugin_audit.all')}</SelectItem>
-            {(tables ?? []).map((n) => (
-              <SelectItem key={n} value={n}>
-                {n}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <OptionPicker
+          title={t('plugin_audit.fields.table')}
+          value={draft.table ?? []}
+          onChange={(v) => setDraft({ ...draft, table: v.length ? v : undefined })}
+          options={(tables ?? []).map((n) => ({ value: n, label: n }))}
+          className="md:w-56"
+          placeholder={t('plugin_audit.fields.table')}
+        />
         <Input
           className="md:w-44"
           value={draft.operator ?? ''}
@@ -198,19 +207,14 @@ export function LogsTab() {
           placeholder={t('plugin_audit.operatorPlaceholder')}
           onChange={(e) => setDraft({ ...draft, operator: e.target.value })}
         />
-        <Select value={draft.action ?? ALL} onValueChange={(v) => setDraft({ ...draft, action: v === ALL ? undefined : v })}>
-          <SelectTrigger className="md:w-40" aria-label={t('plugin_audit.fields.action')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>{t('plugin_audit.all')}</SelectItem>
-            {ACTIONS.map((a) => (
-              <SelectItem key={a} value={a}>
-                {t(`plugin_audit.action.${a}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <OptionPicker
+          title={t('plugin_audit.fields.action')}
+          value={draft.action ?? []}
+          onChange={(v) => setDraft({ ...draft, action: v.length ? v : undefined })}
+          options={ACTIONS.map((a) => ({ value: a, label: t(`plugin_audit.action.${a}`) }))}
+          className="md:w-44"
+          placeholder={t('plugin_audit.fields.action')}
+        />
         <DateRangePicker value={draft.range} onChange={(range) => setDraft({ ...draft, range })} placeholder={t('plugin_audit.fields.timeRange')} className="md:w-64" />
       </FilterBar>
       <DataTable
@@ -218,6 +222,11 @@ export function LogsTab() {
         data={data?.list ?? []}
         rowKey="id"
         loading={isLoading}
+        isError={isError}
+        onRetry={() => void refetch()}
+        retrying={isFetching}
+        hasFilters={hasActiveFilterValues(exportQuery)}
+        sort={sortProp}
         columnSettingsKey="plugin-audit-logs"
         pagination={{
           page,
@@ -230,12 +239,15 @@ export function LogsTab() {
         }}
         emptyText={t('plugin_audit.empty')}
         toolbar={
-          <Can perm="audit:clean">
-            <Button variant="outline" onClick={() => setCleanOpen(true)}>
-              <Eraser aria-hidden="true" />
-              {t('plugin_audit.btn.clean')}
-            </Button>
-          </Can>
+          <>
+            <ExportCsvButton filename="audit-logs" columns={exportColumns} getRows={() => fetchAuditLogsForExport(exportQuery)} />
+            <Can perm="audit:clean">
+              <Button variant="outline" onClick={() => setCleanOpen(true)}>
+                <Eraser aria-hidden="true" />
+                {t('plugin_audit.btn.clean')}
+              </Button>
+            </Can>
+          </>
         }
         rowActions={(l) => <DetailAction onClick={() => setDetail(l.id)} />}
       />

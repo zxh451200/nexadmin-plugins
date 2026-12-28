@@ -10,6 +10,7 @@ import (
 	"path"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -28,8 +29,9 @@ type File struct {
 
 // Output 是一次生成的全部结果。
 type Output struct {
-	Files []File `json:"files"`
-	Notes []Note `json:"notes"`
+	Files      []File            `json:"files"`
+	Notes      []Note            `json:"notes"`
+	Validation *ValidationReport `json:"validation,omitempty"`
 }
 
 // Note 是给用户的后续步骤提示；Code 由前端翻译，Value 是需要原样展示的内容。
@@ -71,8 +73,13 @@ func bindTag(f Field) string {
 	if f.Required && f.Kind != KindBool {
 		parts = append(parts, "required")
 	}
-	if f.Kind == KindString {
-		parts = append(parts, fmt.Sprintf("max=%d", f.MaxLen))
+	if f.Kind == KindString || f.Kind == KindText {
+		if min := minLength(f); min > 0 {
+			parts = append(parts, fmt.Sprintf("min=%d", min))
+		}
+		if max := maxLength(f); max > 0 {
+			parts = append(parts, fmt.Sprintf("max=%d", max))
+		}
 	}
 	if len(parts) == 0 {
 		return ""
@@ -80,18 +87,91 @@ func bindTag(f Field) string {
 	return ` binding:"` + strings.Join(parts, ",") + `"`
 }
 
+func minLength(f Field) int {
+	if f.MinLength > 0 {
+		return f.MinLength
+	}
+	if f.Required {
+		return 1
+	}
+	return 0
+}
+
+func maxLength(f Field) int {
+	if f.MaxLength > 0 {
+		return f.MaxLength
+	}
+	if f.Kind == KindString && f.MaxLen > 0 {
+		return f.MaxLen
+	}
+	return 0
+}
+
+func formEmpty(f Field) string {
+	if f.DefaultValue != "" {
+		if f.Kind == KindBool {
+			if v, err := strconv.ParseBool(f.DefaultValue); err == nil {
+				return strconv.FormatBool(v)
+			}
+		}
+		return tsStr(f.DefaultValue)
+	}
+	if f.Kind == KindBool {
+		return "false"
+	}
+	return "''"
+}
+
 func queryType(f Field) string {
 	switch f.Kind {
 	case KindInt:
 		return "*int64"
+	case KindFloat:
+		return "*float64"
+	case KindDecimal:
+		return "*string"
 	case KindID:
 		return "*idgen.ID"
 	case KindBool:
 		return "*bool"
-	case KindDate:
+	case KindDate, KindDateTime:
 		return "*time.Time"
 	}
 	return "string"
+}
+
+// clauseOp 把查询运算符映射到 gorm clause 类型（like / between 单独处理）。
+func clauseOp(op string) string {
+	switch op {
+	case "ne":
+		return "Neq"
+	case "gt":
+		return "Gt"
+	case "ge":
+		return "Gte"
+	case "lt":
+		return "Lt"
+	case "le":
+		return "Lte"
+	}
+	return "Eq"
+}
+
+// jsOp 把查询运算符映射到 JS 比较运算符（生成 mock 的筛选逻辑用）。
+func jsOp(op string) string {
+	switch op {
+	case "ne":
+		return "!=="
+	case "gt":
+		return ">"
+	case "ge":
+		return ">="
+	case "lt":
+		return "<"
+	case "le":
+		return "<="
+	}
+	return "==="
 }
 
 func mockValue(f Field, i int) string {
@@ -100,6 +180,8 @@ func mockValue(f Field, i int) string {
 		return fmt.Sprint(i * 10)
 	case KindFloat:
 		return fmt.Sprintf("%d.5", i)
+	case KindDecimal:
+		return tsStr(fmt.Sprintf("%d.50", i))
 	case KindBool:
 		return fmt.Sprint(i%2 == 0)
 	case KindDate:
@@ -109,15 +191,33 @@ func mockValue(f Field, i int) string {
 	case KindID:
 		return fmt.Sprintf("'189000000000%07d'", i)
 	}
+	// 字典列的真实选项在运行时从字典接口取，mock 里只能给占位编码：
+	// DictTag 取不到标签时会原样显示编码，页面仍可用。
+	if f.IsDict() {
+		if i%2 == 0 {
+			return "'active'"
+		}
+		return "'disabled'"
+	}
 	return tsStr(fmt.Sprintf("%s %d", f.Title, i))
 }
 
 func mockEmpty(f Field) string {
 	switch f.Kind {
 	case KindInt, KindFloat:
+		if f.Nullable {
+			return "null"
+		}
 		return "0"
 	case KindBool:
+		if f.Nullable {
+			return "null"
+		}
 		return "false"
+	case KindID:
+		return "null"
+	case KindDecimal:
+		return "null"
 	case KindDate, KindDateTime:
 		return "null"
 	}
@@ -132,11 +232,36 @@ func (s *Spec) HasTimeList() bool {
 
 func parseTemplates() (*template.Template, error) {
 	funcs := template.FuncMap{
-		"bind": bindTag, "queryType": queryType, "isTime": isTime,
+		"bind": bindTag, "queryType": queryType, "isTime": isTime, "clause": clauseOp, "jsOp": jsOp, "tsStr": tsStr,
+		"minLength": minLength, "maxLength": maxLength, "formEmpty": formEmpty,
+		"decimalPattern": func(f Field) string {
+			precision, scale := f.Precision, f.Scale
+			if precision <= 0 {
+				precision, scale = 18, 18
+			}
+			integer := precision - scale
+			if integer <= 0 {
+				integer = 1
+			}
+			if scale <= 0 {
+				return fmt.Sprintf(`^-?\d{1,%d}$`, integer)
+			}
+			return fmt.Sprintf(`^-?\d{1,%d}(\.\d{1,%d})?$`, integer, scale)
+		},
 		"mock": mockValue, "mockEmpty": mockEmpty,
 		"mockid": func(i int) string { return fmt.Sprintf("188000000000%07d", i) },
 	}
 	return template.New("").Delims("[[", "]]").Funcs(funcs).ParseFS(tplFS, "tpl/*.tmpl")
+}
+
+func fieldLabel(f Field, zh bool) string {
+	if f.Label != "" {
+		return f.Label
+	}
+	if zh {
+		return f.LabelZh()
+	}
+	return f.Title
 }
 
 // localeJSON 生成 {"<module>": {...}}；所有文案经 json.Marshal 转义。
@@ -155,14 +280,13 @@ func localeJSON(s *Spec, zh bool) string {
 	fmt.Fprintf(&b, "    \"description\": %s,\n", str(pick("管理 "+title, "Manage "+strings.ToLower(title))))
 	fmt.Fprintf(&b, "    \"empty\": %s,\n", str(pick("暂无数据", "No data yet")))
 	fmt.Fprintf(&b, "    \"all\": %s,\n", str(pick("全部", "All")))
+	fmt.Fprintf(&b, "    \"range\": {\n      \"from\": %s,\n      \"to\": %s\n    },\n",
+		str(pick("从", "From")), str(pick("到", "To")))
 	fmt.Fprintf(&b, "    \"action\": {\n      \"add\": %s,\n      \"edit\": %s\n    },\n",
 		str(pick("新增 "+title, "Add "+strings.ToLower(title))), str(pick("编辑 "+title, "Edit "+strings.ToLower(title))))
 	b.WriteString("    \"field\": {\n")
 	for i, f := range s.Fields {
-		label := f.Title
-		if zh {
-			label = f.LabelZh()
-		}
+		label := fieldLabel(f, zh)
 		sep := ","
 		if i == len(s.Fields)-1 {
 			sep = ""
@@ -170,24 +294,54 @@ func localeJSON(s *Spec, zh bool) string {
 		fmt.Fprintf(&b, "      %s: %s%s\n", str(f.Camel), str(label), sep)
 	}
 	b.WriteString("    }")
-	var req []Field
-	for _, f := range s.Fields {
-		if f.Form && f.Required && f.Kind != KindBool && f.Kind != KindInt && f.Kind != KindFloat && f.Kind != KindID {
-			req = append(req, f)
-		}
+	if s.Tree {
+		fmt.Fprintf(&b, ",\n    \"treeRoot\": %s", str(pick("（根节点）", "(root)")))
 	}
-	if len(req) > 0 {
-		b.WriteString(",\n    \"validation\": {\n")
-		for i, f := range req {
+	if s.Sub != nil {
+		fmt.Fprintf(&b, ",\n    \"sub\": {\n      \"title\": %s,\n      \"add\": %s,\n      \"empty\": %s,\n      \"field\": {\n",
+			str(pick(title+"明细", title+" items")),
+			str(pick("添加一行", "Add row")),
+			str(pick("还没有明细，点「添加一行」新增。", "No items yet — click \"Add row\".")))
+		for i, f := range s.Sub.Fields {
+			label := fieldLabel(f, zh)
 			sep := ","
-			if i == len(req)-1 {
+			if i == len(s.Sub.Fields)-1 {
 				sep = ""
 			}
-			label := f.Title
-			if zh {
-				label = f.LabelZh()
+			fmt.Fprintf(&b, "      %s: %s%s\n", str(f.Camel), str(label), sep)
+		}
+		b.WriteString("      }\n    }")
+	}
+	type validationEntry struct {
+		key, zh, en string
+	}
+	var validations []validationEntry
+	for _, f := range s.Fields {
+		if !f.Form {
+			continue
+		}
+		label := fieldLabel(f, zh)
+		if f.Required && f.Kind != KindBool && f.Kind != KindInt && f.Kind != KindFloat && f.Kind != KindID {
+			validations = append(validations, validationEntry{f.Camel + "Required", label + "不能为空", label + " is required"})
+		}
+		if f.Kind == KindDecimal {
+			validations = append(validations, validationEntry{f.Camel + "Invalid", label + "格式或小数位数不正确", label + " has an invalid format or scale"})
+		} else if f.MinLength > 0 || maxLength(f) > 0 || f.Pattern != "" {
+			validations = append(validations, validationEntry{f.Camel + "Invalid", label + "格式不正确", label + " is invalid"})
+		}
+	}
+	if len(validations) > 0 {
+		b.WriteString(",\n    \"validation\": {\n")
+		for i, v := range validations {
+			sep := ","
+			if i == len(validations)-1 {
+				sep = ""
 			}
-			fmt.Fprintf(&b, "      %s: %s%s\n", str(f.Camel+"Required"), str(pick(label+"不能为空", label+" is required")), sep)
+			label := v.en
+			if zh {
+				label = v.zh
+			}
+			fmt.Fprintf(&b, "      %s: %s%s\n", str(v.key), str(label), sep)
 		}
 		b.WriteString("    }")
 	}
@@ -205,17 +359,24 @@ func Render(s *Spec) (*Output, error) {
 	type item struct{ rel, tmpl, lang string }
 	be := path.Join("internal", "modules", s.Module)
 	fe := path.Join("web", "src", "pages", s.Module)
-	items := []item{
-		{path.Join(be, "model.go"), "model.go.tmpl", "go"},
-		{path.Join(be, "service.go"), "service.go.tmpl", "go"},
-		{path.Join(be, "handler.go"), "handler.go.tmpl", "go"},
-		{path.Join(be, "module.go"), "module.go.tmpl", "go"},
-		{path.Join(be, "seed.go"), "seed.go.tmpl", "go"},
-		{path.Join(fe, "route.tsx"), "route.tsx.tmpl", "tsx"},
-		{path.Join(fe, "api.ts"), "api.ts.tmpl", "ts"},
-		{path.Join(fe, s.Module+".mock.ts"), "mock.ts.tmpl", "ts"},
-		{path.Join(fe, pascal+"Page.tsx"), "page.tsx.tmpl", "tsx"},
-		{path.Join(fe, pascal+"FormDialog.tsx"), "form.tsx.tmpl", "tsx"},
+	var items []item
+	if s.HasBackend() {
+		items = append(items,
+			item{path.Join(be, "model.go"), "model.go.tmpl", "go"},
+			item{path.Join(be, "service.go"), "service.go.tmpl", "go"},
+			item{path.Join(be, "handler.go"), "handler.go.tmpl", "go"},
+			item{path.Join(be, "module.go"), "module.go.tmpl", "go"},
+			item{path.Join(be, "seed.go"), "seed.go.tmpl", "go"},
+		)
+	}
+	if s.HasFrontend() {
+		items = append(items,
+			item{path.Join(fe, "route.tsx"), "route.tsx.tmpl", "tsx"},
+			item{path.Join(fe, "api.ts"), "api.ts.tmpl", "ts"},
+			item{path.Join(fe, s.Module+".mock.ts"), "mock.ts.tmpl", "ts"},
+			item{path.Join(fe, pascal+"Page.tsx"), "page.tsx.tmpl", "tsx"},
+			item{path.Join(fe, pascal+"FormDialog.tsx"), "form.tsx.tmpl", "tsx"},
+		)
 	}
 	out := &Output{}
 	total := 0
@@ -247,32 +408,39 @@ func Render(s *Spec) (*Output, error) {
 			return nil, err
 		}
 	}
-	for _, l := range []struct {
-		name string
-		zh   bool
-	}{{"zh-CN", true}, {"en-US", false}} {
-		raw := localeJSON(s, l.zh)
-		if !json.Valid([]byte(raw)) {
-			return nil, fmt.Errorf("generated locale %s is not valid JSON", l.name)
-		}
-		if err := add(path.Join(fe, "locales", l.name+".json"), "json", []byte(raw)); err != nil {
-			return nil, err
+	if s.HasFrontend() {
+		for _, l := range []struct {
+			name string
+			zh   bool
+		}{{"zh-CN", true}, {"en-US", false}} {
+			raw := localeJSON(s, l.zh)
+			if !json.Valid([]byte(raw)) {
+				return nil, fmt.Errorf("generated locale %s is not valid JSON", l.name)
+			}
+			if err := add(path.Join(fe, "locales", l.name+".json"), "json", []byte(raw)); err != nil {
+				return nil, err
+			}
 		}
 	}
-	for _, m := range s.Migrations {
-		if err := add(m.Path, m.Lang, []byte(m.Content)); err != nil {
-			return nil, err
+	if s.HasBackend() {
+		for _, m := range s.Migrations {
+			if err := add(m.Path, m.Lang, []byte(m.Content)); err != nil {
+				return nil, err
+			}
 		}
 	}
 	sort.Slice(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
-	out.Notes = []Note{
-		{Code: "import_line", Value: fmt.Sprintf("_ \"%s/internal/modules/%s\"", s.GoModule, s.Module)},
-		{Code: "api_prefix", Value: "/api/v1/" + s.Plural},
+	out.Notes = []Note{}
+	if s.HasBackend() {
+		out.Notes = append(out.Notes, Note{Code: "import_line", Value: fmt.Sprintf("_ \"%s/internal/modules/%s\"", s.GoModule, s.Module)})
 	}
-	if len(s.Migrations) > 0 {
-		out.Notes = append(out.Notes, Note{Code: "migration", Value: s.Migrations[0].Path})
-	} else {
-		out.Notes = append(out.Notes, Note{Code: "null_zero"})
+	out.Notes = append(out.Notes, Note{Code: "api_prefix", Value: "/api/v1/" + s.Plural})
+	if s.HasBackend() {
+		if len(s.Migrations) > 0 {
+			out.Notes = append(out.Notes, Note{Code: "migration", Value: s.Migrations[0].Path})
+		} else {
+			out.Notes = append(out.Notes, Note{Code: "null_zero"})
+		}
 	}
 	return out, nil
 }

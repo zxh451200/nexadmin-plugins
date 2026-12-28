@@ -13,7 +13,7 @@ import (
 // 老版本升级上来的库由 ensureSeedI18n 只补空白译文（已有译文不动）。
 
 // seedVersion 是当前出厂内容版本：新增出厂条目时 +1，并在 ensureSeedBackfill 里补种。
-const seedVersion = 5
+const seedVersion = 6
 
 func enText(fields map[string]string) string {
 	return i18nJSON(map[string]map[string]string{"en-US": fields})
@@ -31,7 +31,10 @@ func defaultSetting() Setting {
 		SeoKeywords:   "NexAdmin,后台管理框架,Gin,React,多租户,RBAC,插件,开源",
 		FooterNote:    "框架区源码以 MIT 许可开源；业务与插件代码归各自作者。",
 		MarketEnabled: true,
-		SeedVersion:   seedVersion,
+		// 新留言默认抄送站点联系邮箱：站内信只在本后台有人登录时才看得见，
+		// 邮件才是客户真正会读到的入口（SMTP 未配置时自然跳过）。
+		MessageNotifyEmail: true,
+		SeedVersion:        seedVersion,
 		I18nJSON: enText(map[string]string{
 			"siteDesc":     "A source-delivered admin framework: Gin + GORM on the backend, React + shadcn/ui on the frontend, shipped as a single production binary.",
 			"homeTitle":    "The full-stack framework" + "\n" + "built for production admin",
@@ -46,7 +49,7 @@ func defaultSetting() Setting {
 func defaultNavs() []Nav {
 	return []Nav{
 		{Label: "首页", Href: "/", Sort: 5, Enabled: true, I18nJSON: enText(map[string]string{"label": "Home"})},
-		{Label: "动态", Href: "/news", Sort: 20, Enabled: true, I18nJSON: enText(map[string]string{"label": "News"})},
+		{Label: "新闻", Href: "/news", Sort: 20, Enabled: true, I18nJSON: enText(map[string]string{"label": "News"})},
 		{Label: "关于", Href: "/p/about", Sort: 30, Enabled: true, I18nJSON: enText(map[string]string{"label": "About"})},
 		{Label: "联系", Href: "/contact", Sort: 40, Enabled: true, I18nJSON: enText(map[string]string{"label": "Contact"})},
 	}
@@ -114,12 +117,12 @@ func defaultPosts() []Post {
 			Slug: "hello-nexadmin", Title: "NexAdmin 上线：以源码交付的后台管理框架",
 			Summary: "后端 Gin + GORM、前端 React + shadcn/ui，生产构建为单一二进制。" +
 				"框架区与用户区在目录上分开，`nexadmin upgrade` 升级不丢定制。",
-			Content:   "<p> NexAdmin 以源码交付：后端 Gin + GORM，前端 React + shadcn/ui，生产构建为单一二进制（前端产物通过 <code>-tags embedweb</code> 嵌入）。</p><p>多租户、RBAC 与五档数据范围、开放平台（访问令牌、应用签名、Webhook、MCP）、监控与国际化，全部出厂即备。</p><p>十分钟上手：构建、启动、打开 <code>/setup</code> 向导四步完成初始化。</p>",
+			Content:   "<p>NexAdmin 以源码交付：后端 Gin + GORM，前端 React + shadcn/ui，生产构建为单一二进制（前端产物通过 <code>-tags embedweb</code> 嵌入）。</p><p>多租户、RBAC 与五档数据范围、开放平台（访问令牌、应用签名、Webhook、MCP）、监控与国际化，全部出厂即备。</p><p>快速开始：构建、启动，打开 <code>/admin/setup</code>，按六步向导完成初始化。</p>",
 			Published: true, PublishedAt: &now,
 			I18nJSON: enText(map[string]string{
 				"title":   "NexAdmin is live: an admin framework delivered as source",
 				"summary": "Gin + GORM on the backend, React + shadcn/ui on the frontend, built into a single binary. Framework and user code live apart, so nexadmin upgrade never drops your customizations.",
-				"content": "<p>NexAdmin ships as source: Gin + GORM on the backend, React + shadcn/ui on the frontend, and a single production binary with the frontend embedded via <code>-tags embedweb</code>.</p><p>Multi-tenancy, RBAC with five data-scope levels, the open platform (access tokens, app signatures, webhooks, MCP), monitoring, and internationalization are all included.</p><p>Get started in ten minutes: build, start, and finish the four-step wizard at <code>/setup</code>.</p>",
+				"content": "<p>NexAdmin ships as source: Gin + GORM on the backend, React + shadcn/ui on the frontend, and a single production binary with the frontend embedded via <code>-tags embedweb</code>.</p><p>Multi-tenancy, RBAC with five data-scope levels, the open platform (access tokens, app signatures, webhooks, MCP), monitoring, and internationalization are all included.</p><p>Quick start: build, start, open <code>/admin/setup</code>, and finish the six-step wizard.</p>",
 			}),
 		},
 		{
@@ -331,6 +334,11 @@ func ensureSeedBackfill(ctx context.Context, s *Service, log *zap.Logger) {
 			warn("nav contact", s.db.WithContext(ctx).Create(&n).Error)
 		}
 	}
+	// v6：出厂的 /news 从「动态」改叫「新闻」——栏目本来就是新闻，叫「动态」既含糊又和
+	// 产品更新混在一起。只改仍是出厂名（动态/更新）的那条，管理员自定义的名称不动。
+	warn("nav news label", s.db.WithContext(ctx).Model(&Nav{}).
+		Where("href = ? AND label IN ?", "/news", []string{"动态", "更新"}).
+		Update("label", "新闻").Error)
 	warn("seed_version", s.db.WithContext(ctx).Model(&Setting{}).Where("id = ?", int64(set.ID)).
 		Update("seed_version", seedVersion).Error)
 }

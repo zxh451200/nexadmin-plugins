@@ -1,11 +1,14 @@
-import { useState } from 'react'
-import { ArrowLeft, Download, FileDown, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowLeft, FileDown, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Can } from '@/framework/auth/Can'
+import { useAsyncJob } from '@/framework/hooks/use-async-job'
 import { useConfirm } from '@/framework/components/ConfirmDialog'
 import { DataTable, type Column } from '@/framework/components/DataTable'
+import { hasActiveFilterValues } from '@/framework/components/table/use-client-filter'
+import { useHeaderSort } from '@/framework/hooks/use-header-sort'
 import { DetailAction } from '@/framework/components/DetailAction'
 import { DateRangePicker, type DateRangeValue } from '@/framework/components/DateRangePicker'
 import { EmptyState } from '@/framework/components/EmptyState'
@@ -13,10 +16,10 @@ import { FilterBar } from '@/framework/components/FilterBar'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
 import { Button } from '@/framework/ui/button'
 import { Input } from '@/framework/ui/input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/framework/ui/select'
+import { SimpleSelect } from '@/framework/components/SimpleSelect'
 import {
-  downloadXlsx,
   useDeleteSubmission,
+  useDeleteSubmissions,
   useExportJob,
   useSubmissionMeta,
   useSubmissions,
@@ -60,37 +63,52 @@ export default function SubmissionsPage() {
   const [filters, setFilters] = useState<Filters>({})
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
+  // 表头排序：与筛选分开存；默认最新提交在前（与后端回退一致）
+  const { sort, desc, sortProp } = useHeaderSort('created_at', true, () => setPage(1))
   const [detailId, setDetailId] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string[]>([])
 
   const { data: meta, isError } = useSubmissionMeta(id)
-  const { data, isLoading } = useSubmissions(id, { ...toQuery(filters), page, pageSize })
+  const { data, isLoading, isError: submissionsError, refetch: refetchSubmissions, isFetching: submissionsFetching } = useSubmissions(id, { ...toQuery(filters), page, pageSize, sort, desc })
   const remove = useDeleteSubmission()
+  const removeBatch = useDeleteSubmissions()
   const exportJob = useExportJob()
+  const { start: startExportJob } = useAsyncJob()
   const fields = (meta?.definition.fields ?? []).filter(hasValue)
   const back = () => navigate('/system/formbuilder')
+
+  // 列表是按表单取的，换表单后保留上一表单的选中只会让下一次批量删整批失败
+  useEffect(() => setSelected([]), [id])
 
   const onDelete = async (row: SubmissionRow) => {
     if (!id || !(await confirm({ destructive: true, description: t('plugin_formbuilder.submissions.deleteConfirm', { name: row.username }) }))) return
     try {
       await remove.mutateAsync({ formId: id, id: row.id })
       toast.success(t('common.operateSuccess'))
+      // 单删后从选中里摘掉：残留的 id 会让下一次批量删整批失败
+      setSelected((s) => s.filter((x) => x !== row.id))
     } catch {
       /* 已提示 */
+    }
+  }
+  // 批量删除：后端只在该表单的范围内删，混进其他表单的 id 会让整批失败；仍按实删条数说实话。
+  const onDeleteBatch = async (ids: string[]) => {
+    if (!id || !(await confirm({ destructive: true, description: t('plugin_formbuilder.submissions.deleteBatchConfirm', { count: ids.length }) }))) return
+    try {
+      const { deleted } = await removeBatch.mutateAsync({ formId: id, ids })
+      if (detailId && ids.includes(detailId)) setDetailId(null)
+      setSelected([])
+      toast.success(deleted < ids.length ? t('plugin_formbuilder.submissions.deletedPartial', { deleted, total: ids.length }) : t('common.operateSuccess'))
+    } catch {
+      toast.error(t('common.operateFailed'))
     }
   }
   const onExport = async () => {
     if (!id) return
     try {
-      await downloadXlsx(id, meta?.name ?? '', toQuery(filters))
-    } catch {
-      /* 已提示 */
-    }
-  }
-  const onExportJob = async () => {
-    if (!id) return
-    try {
-      await exportJob.mutateAsync({ id, query: toQuery(filters) })
-      toast.success(t('plugin_formbuilder.submissions.exportJobSubmitted'))
+      // 统一走异步任务：提交后由 useAsyncJob 提示「已提交到导出中心」，
+      // 进度与下载都在导出中心看，不再有同步 xlsx 下载。
+      await startExportJob(() => exportJob.mutateAsync({ id, query: toQuery(filters) }))
     } catch {
       /* 已提示 */
     }
@@ -115,8 +133,8 @@ export default function SubmissionsPage() {
   const yes = t('common.yes')
   const no = t('common.no')
   const columns: Column<SubmissionRow>[] = [
-    { key: 'username', title: t('plugin_formbuilder.submissions.submitter'), mobile: 'title', render: (r) => <span className="font-medium text-foreground">{r.username}</span> },
-    { key: 'createdAt', title: t('plugin_formbuilder.submissions.submittedAt'), mobile: 'sub', render: (r) => <span className="num">{formatTime(r.createdAt, i18n.language)}</span> },
+    { key: 'username', title: t('plugin_formbuilder.submissions.submitter'), sortKey: 'username', mobile: 'title', render: (r) => <span className="font-medium text-foreground">{r.username}</span> },
+    { key: 'createdAt', title: t('plugin_formbuilder.submissions.submittedAt'), sortKey: 'created_at', mobile: 'sub', render: (r) => <span className="num">{formatTime(r.createdAt, i18n.language)}</span> },
     { key: 'version', title: t('plugin_formbuilder.fields.version'), render: (r) => <span className="num">v{r.version}</span> },
     ...fields.slice(0, VALUE_COLUMNS).map(
       (f): Column<SubmissionRow> => ({
@@ -124,7 +142,7 @@ export default function SubmissionsPage() {
         title: f.title,
         render: (r) => {
           const text = displayValue(f, r.data[f.key], yes, no)
-          return text ? <span className="line-clamp-2 max-w-64 break-words">{text}</span> : <span className="text-muted-foreground">-</span>
+          return text ? <span className="line-clamp-2 max-w-64 wrap-break-word">{text}</span> : <span className="text-muted-foreground">-</span>
         },
       }),
     ),
@@ -152,21 +170,16 @@ export default function SubmissionsPage() {
           setPage(1)
         }}
       >
-        <Select value={draft.version ?? ALL} onValueChange={(v) => setDraft((d) => ({ ...d, version: v === ALL ? undefined : v }))}>
-          <SelectTrigger className="md:w-36" aria-label={t('plugin_formbuilder.fields.version')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>
-              {t('plugin_formbuilder.all')}
-            </SelectItem>
-            {(meta?.versions ?? []).map((v) => (
-              <SelectItem key={v} value={String(v)}>
-                v{v}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <SimpleSelect
+          value={draft.version ?? ALL}
+          onChange={(v) => setDraft((d) => ({ ...d, version: v === ALL ? undefined : v }))}
+          className="md:w-36"
+          aria-label={t('plugin_formbuilder.fields.version')}
+          options={[
+            { value: ALL, label: t('plugin_formbuilder.all') },
+            ...(meta?.versions ?? []).map((v) => ({ value: String(v), label: `v${v}` })),
+          ]}
+        />
         <Input
           className="md:w-44"
           value={draft.username ?? ''}
@@ -175,19 +188,16 @@ export default function SubmissionsPage() {
           aria-label={t('plugin_formbuilder.submissions.submitter')}
           onChange={(e) => setDraft((d) => ({ ...d, username: e.target.value }))}
         />
-        <Select value={draft.field ?? ALL} onValueChange={(v) => setDraft((d) => ({ ...d, field: v === ALL ? undefined : v, value: undefined }))}>
-          <SelectTrigger className="md:w-44" aria-label={t('plugin_formbuilder.submissions.filterField')}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={ALL}>{t('plugin_formbuilder.submissions.filterField')}</SelectItem>
-            {fields.map((f) => (
-              <SelectItem key={f.key} value={f.key}>
-                {f.title}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <SimpleSelect
+          value={draft.field ?? ALL}
+          onChange={(v) => setDraft((d) => ({ ...d, field: v === ALL ? undefined : v, value: undefined }))}
+          className="md:w-44"
+          aria-label={t('plugin_formbuilder.submissions.filterField')}
+          options={[
+            { value: ALL, label: t('plugin_formbuilder.submissions.filterField') },
+            ...fields.map((f) => ({ value: f.key, label: f.title })),
+          ]}
+        />
         <Input
           className="md:w-44"
           value={draft.value ?? ''}
@@ -204,6 +214,11 @@ export default function SubmissionsPage() {
         data={data?.list ?? []}
         rowKey="id"
         loading={isLoading}
+        isError={submissionsError}
+        onRetry={() => void refetchSubmissions()}
+        retrying={submissionsFetching}
+        hasFilters={hasActiveFilterValues(toQuery(filters))}
+        sort={sortProp}
         columnSettingsKey="plugin-formbuilder-submissions"
         pagination={{
           page,
@@ -215,6 +230,15 @@ export default function SubmissionsPage() {
           },
         }}
         emptyText={t('plugin_formbuilder.submissions.empty')}
+        selection={{ selected, onChange: setSelected }}
+        batchActions={(ids) => (
+          <Can perm="formbuilder:submission">
+            <Button variant="destructive" size="sm" disabled={removeBatch.isPending} onClick={() => void onDeleteBatch(ids)}>
+              <Trash2 aria-hidden="true" />
+              {t('common.delete')}
+            </Button>
+          </Can>
+        )}
         toolbar={
           <>
             <Button variant="outline" onClick={back}>
@@ -222,13 +246,9 @@ export default function SubmissionsPage() {
               {t('common.back')}
             </Button>
             <Can perm="formbuilder:export">
-              <Button variant="outline" onClick={() => void onExport()}>
-                <Download aria-hidden="true" />
-                {t('plugin_formbuilder.submissions.exportXlsx')}
-              </Button>
-              <Button variant="outline" disabled={exportJob.isPending} onClick={() => void onExportJob()}>
+              <Button variant="outline" disabled={exportJob.isPending} onClick={() => void onExport()}>
                 <FileDown aria-hidden="true" />
-                {t('plugin_formbuilder.submissions.exportJob')}
+                {t('common.export')}
               </Button>
             </Can>
           </>

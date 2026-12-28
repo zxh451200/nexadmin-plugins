@@ -1,7 +1,7 @@
 {
   "plugin_identity": {
-    "menu": "身份源",
-    "title": "身份源",
+    "menu": "LDAP / CAS 身份源",
+    "title": "LDAP / CAS 身份源",
     "description": "按租户配置 LDAP/AD 登录与 CAS 单点登录。LDAP 在密码登录失败后自动尝试；CAS 通过独立入口链接登录。",
     "btn": {
       "addMapping": "添加映射",
@@ -18,6 +18,8 @@
     "on": "已启用",
     "off": "已停用",
     "deleteConfirm": "确定删除身份源「{{name}}」吗？",
+    "deleteBatchConfirm": "确认删除选中的 {{count}} 个身份源？用它登录的账号会立即回退到本地口令。",
+    "deletedPartial": "已删除 {{deleted}}/{{total}} 个身份源（其余可能已被删除或不属于当前租户）",
     "testConnection": "测试连接",
     "testLogin": "测试用户登录",
     "testLoginTitle": "测试用户登录 · {{name}}",
@@ -48,6 +50,11 @@
       "nickname": "昵称",
       "email": "邮箱",
       "phone": "手机"
+    },
+    "tabs": {
+      "basic": "连接",
+      "attributes": "属性映射",
+      "behavior": "登录与同步"
     },
     "fields": {
       "type": "类型",
@@ -99,6 +106,7 @@
       "requireMappedGroup": "开启后，每次通过此身份源登录都必须命中至少一条组映射，已有用户也受此限制；此开关不会同步或覆盖本地角色。",
       "caCert": "可选。配置后只信任该 CA；没有“跳过证书校验”的选项。",
       "matchExisting": "目录账号与已有同名用户绑定（超级管理员永不匹配）。",
+      "matchNoPerm": "开启本开关需要「identity:match」权限；请联系管理员授权后再改。",
       "autoCreate": "找不到用户时自动创建，受租户用户数额度限制，无本地密码。默认关闭。",
       "defaultRole": "自动创建用户时授予的角色编码，留空使用系统默认低权限角色。",
       "defaultRoleOff": "仅在开启自动创建时生效。"

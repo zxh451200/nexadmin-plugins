@@ -87,6 +87,7 @@ export function ScreenDialog({ open, onOpenChange, editing }: Props) {
       open={open}
       onOpenChange={onOpenChange}
       size="xl"
+      side="right"
       title={editing ? t('plugin_report.screen.editTitle') : t('plugin_report.screen.createTitle')}
       description={t('plugin_report.screen.editorHint')}
       footer={
@@ -108,14 +109,12 @@ export function ScreenDialog({ open, onOpenChange, editing }: Props) {
           void submit()
         }}
       >
-        <FormGrid cols={3}>
+        {/* 只有名称/自动刷新两个常规字段：大屏标题不再单独维护，查看页回退用名称。
+            存量大屏若设置过 config.title，仍按它显示（保存时原样带回，不覆盖）。 */}
+        <FormGrid>
           <div className="flex flex-col gap-2">
             <Label htmlFor="sc-name" required>{t('common.name')}</Label>
             <Input id="sc-name" value={builtinText(t, form.name)} maxLength={100} onChange={(e) => setForm({ ...form, name: e.target.value })} />
-          </div>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="sc-title">{t('plugin_report.screen.title')}</Label>
-            <Input id="sc-title" value={builtinText(t, form.config.title)} maxLength={100} onChange={(e) => setForm({ ...form, config: { ...form.config, title: e.target.value } })} />
           </div>
           <div className="flex flex-col gap-2">
             <Label htmlFor="sc-refresh">{t('plugin_report.screen.refresh')}</Label>
@@ -161,8 +160,8 @@ export function ScreenDialog({ open, onOpenChange, editing }: Props) {
           </FormGridFull>
           {cur ? (
             <FormGridFull>
-              <div className="grid grid-cols-2 gap-2 rounded-md bg-muted/40 p-3 md:grid-cols-6">
-                <div className="col-span-2 flex flex-col gap-1">
+              <div className="grid grid-cols-1 gap-2 rounded-md bg-muted/40 p-3">
+                <div className="flex flex-col gap-1">
                   <Label htmlFor="sc-item-title">{t('plugin_report.screen.itemTitle')}</Label>
                   <Input id="sc-item-title" value={builtinText(t, cur.title)} maxLength={100} placeholder={names[cur.chartId]} onChange={(e) => setCur({ title: e.target.value })} />
                 </div>
@@ -170,7 +169,7 @@ export function ScreenDialog({ open, onOpenChange, editing }: Props) {
                 {num('y', GRID_ROWS - 1, 'Y')}
                 {num('w', GRID_COLS, t('plugin_report.screen.width'))}
                 {num('h', GRID_ROWS, t('plugin_report.screen.height'))}
-                <div className="col-span-2 flex items-end md:col-span-6">
+                <div className="flex items-end">
                   <Button type="button" variant="outline" className="text-destructive" onClick={() => { setItems(items.filter((_, i) => i !== sel)); setSel(-1) }}>
                     <Trash2 aria-hidden="true" />
                     {t('plugin_report.screen.removeItem')}
@@ -183,7 +182,7 @@ export function ScreenDialog({ open, onOpenChange, editing }: Props) {
             <fieldset className="flex flex-col gap-2">
               <legend className="mb-1 text-sm font-medium">{t('plugin_report.screen.roles')}</legend>
               <p className="text-xs text-muted-foreground">{t('plugin_report.screen.rolesHint')}</p>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-2">
                 {roles.map((r) => (
                   <label key={r.id} className="flex min-h-10 items-center gap-2 rounded-md border border-border px-3 text-sm">
                     <Checkbox

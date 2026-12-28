@@ -68,7 +68,10 @@ var entityViews = map[string]entityDef{
 	},
 	"nav": {
 		fields: navI18nFields,
-		views:  []fieldView{{"label", "plugin_website.fields.navLabel", widgetText, 0}},
+		views: []fieldView{
+			{"label", "plugin_website.fields.navLabel", widgetText, 0},
+			{"description", "plugin_website.fields.navDesc", widgetTextarea, 2},
+		},
 	},
 	"feature": {
 		fields: featureI18nFields,
@@ -77,10 +80,30 @@ var entityViews = map[string]entityDef{
 			{"description", "plugin_website.fields.featureDesc", widgetTextarea, 3},
 		},
 	},
+	"faq": {
+		fields: faqI18nFields,
+		views: []fieldView{
+			{"question", "plugin_website.faq.fields.question", widgetText, 0},
+			{"answer", "plugin_website.faq.fields.answer", widgetTextarea, 5},
+		},
+	},
+	"category": {
+		fields: categoryI18nFields,
+		views: []fieldView{
+			{"title", "plugin_website.post.categoryTitle", widgetText, 0},
+		},
+	},
+	"product-category": {
+		fields: productCategoryI18nFields,
+		views: []fieldView{
+			{"title", "plugin_website.productCategory.name", widgetText, 0},
+		},
+	},
 	"page": {
 		fields: pageI18nFields,
 		views: []fieldView{
 			{"title", "plugin_website.fields.pageTitle", widgetText, 0},
+			{"seoTitle", "plugin_website.fields.seoTitle", widgetText, 0},
 			{"seoDesc", "plugin_website.fields.seoDesc", widgetText, 0},
 			{"content", "plugin_website.fields.content", widgetRich, 0},
 		},
@@ -91,6 +114,19 @@ var entityViews = map[string]entityDef{
 		views: []fieldView{
 			{"title", "plugin_website.fields.postTitle", widgetText, 0},
 			{"summary", "plugin_website.fields.summary", widgetTextarea, 2},
+			{"seoTitle", "plugin_website.fields.seoTitle", widgetText, 0},
+			{"seoDesc", "plugin_website.fields.seoDesc", widgetTextarea, 2},
+			{"content", "plugin_website.fields.content", widgetRich, 0},
+		},
+		publishable: true,
+	},
+	"product": {
+		fields: productI18nFields,
+		views: []fieldView{
+			{"title", "plugin_website.fields.productTitle", widgetText, 0},
+			{"keywords", "plugin_website.fields.productKeywords", widgetText, 0},
+			{"summary", "plugin_website.fields.summary", widgetTextarea, 2},
+			{"seoTitle", "plugin_website.fields.seoTitle", widgetText, 0},
 			{"seoDesc", "plugin_website.fields.seoDesc", widgetTextarea, 2},
 			{"content", "plugin_website.fields.content", widgetRich, 0},
 		},

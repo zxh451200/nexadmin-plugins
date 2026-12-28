@@ -457,10 +457,13 @@ func (h *siteHandler) marketList(c *gin.Context) {
 	lang := langOf(c)
 	v, err := h.baseView(c.Request.Context(), lang.Code, 0)
 	if err != nil {
+		_ = c.Error(err)
 		c.String(http.StatusInternalServerError, "site unavailable")
 		return
 	}
-	if !v.MarketEnabled {
+	// 品牌主题（站点设置选了 Theme）下导航与 sitemap 都已剔除市场（sitemapPage 同口径），
+	// 直链也一并 404，避免「索引里没有、直链却能进」的口径分裂。
+	if !v.MarketEnabled || v.ThemeID != "" {
 		h.notFound(c, v)
 		return
 	}
@@ -489,10 +492,12 @@ func (h *siteHandler) marketDetail(c *gin.Context) {
 	lang := langOf(c)
 	v, err := h.baseView(c.Request.Context(), lang.Code, 0)
 	if err != nil {
+		_ = c.Error(err)
 		c.String(http.StatusInternalServerError, "site unavailable")
 		return
 	}
-	if !v.MarketEnabled {
+	// 与 marketList 同口径：品牌主题下市场页直链 404。
+	if !v.MarketEnabled || v.ThemeID != "" {
 		h.notFound(c, v)
 		return
 	}
@@ -528,6 +533,7 @@ func (h *siteHandler) marketDetail(c *gin.Context) {
 func (h *siteHandler) marketIndexJSON(c *gin.Context) {
 	ok, err := h.marketEnabled(c.Request.Context())
 	if err != nil {
+		_ = c.Error(err)
 		c.String(http.StatusInternalServerError, "site unavailable")
 		return
 	}
@@ -583,6 +589,7 @@ func (h *siteHandler) marketIndexJSON(c *gin.Context) {
 func (h *siteHandler) marketDownload(c *gin.Context) {
 	ok, err := h.marketEnabled(c.Request.Context())
 	if err != nil {
+		_ = c.Error(err)
 		c.String(http.StatusInternalServerError, "site unavailable")
 		return
 	}
@@ -649,6 +656,7 @@ func (h *siteHandler) marketDownload(c *gin.Context) {
 func (h *siteHandler) marketChecksum(c *gin.Context) {
 	ok, err := h.marketEnabled(c.Request.Context())
 	if err != nil {
+		_ = c.Error(err)
 		c.String(http.StatusInternalServerError, "site unavailable")
 		return
 	}
@@ -679,6 +687,7 @@ func (h *siteHandler) marketChecksum(c *gin.Context) {
 	}
 	sum, err := fileSHA256(path)
 	if err != nil {
+		_ = c.Error(err)
 		c.String(http.StatusInternalServerError, "checksum unavailable")
 		return
 	}
@@ -694,6 +703,7 @@ func (h *siteHandler) marketSignature(c *gin.Context) {
 	}
 	ok, err := h.marketEnabled(c.Request.Context())
 	if err != nil {
+		_ = c.Error(err)
 		c.String(http.StatusInternalServerError, "site unavailable")
 		return
 	}
@@ -724,6 +734,7 @@ func (h *siteHandler) marketSignature(c *gin.Context) {
 	}
 	sig, err := market.SignFile(path, h.signKey)
 	if err != nil {
+		_ = c.Error(err)
 		c.String(http.StatusInternalServerError, "signature unavailable")
 		return
 	}
@@ -745,10 +756,11 @@ func (h *siteHandler) marketPublicKey(c *gin.Context) {
 	c.Data(http.StatusOK, "text/plain; charset=utf-8", []byte(market.EncodePublicKey(pub)+"\n"))
 }
 
-// POST /plugins/:id/rate —— 匿名评分（1-5），同一 IP 对同一插件只保留一条。
+// POST /plugins/:id/rate —— 匿名评分（1-5），同一 IP 对同一插件只保留一条；score=0 取消评分。
 func (h *siteHandler) marketRate(c *gin.Context) {
 	ok, err := h.marketEnabled(c.Request.Context())
 	if err != nil {
+		_ = c.Error(err)
 		c.String(http.StatusInternalServerError, "site unavailable")
 		return
 	}
@@ -767,7 +779,7 @@ func (h *siteHandler) marketRate(c *gin.Context) {
 		lang = preferredLang(c)
 	}
 	score, err := strconv.Atoi(c.PostForm("score"))
-	if err != nil || score < 1 || score > 5 {
+	if err != nil || score < 0 || score > 5 {
 		c.String(http.StatusBadRequest, tr(lang.Code, "plugin.rateInvalid"))
 		return
 	}
@@ -775,7 +787,32 @@ func (h *siteHandler) marketRate(c *gin.Context) {
 		if h.log != nil {
 			h.log.Warn("website: 保存评分失败", zap.String("plugin", e.ID), zap.Error(err))
 		}
+		if wantsJSON(c) {
+			c.JSON(http.StatusOK, gin.H{"ok": false, "error": tr(lang.Code, "plugin.rateFailed")})
+			return
+		}
 		c.String(http.StatusInternalServerError, tr(lang.Code, "plugin.rateFailed"))
+		return
+	}
+	// 脚本提交：返回 JSON，前端就地更新评分文案与星星，不整页跳转（也就不会滚回 #rating）。
+	// 无 JS 时保持 303 回原页锚点，行为不变。
+	if wantsJSON(c) {
+		st := h.marketStats(c.Request.Context())[e.ID]
+		avg := ""
+		if st.RatingCount > 0 {
+			avg = fmt.Sprintf("%.1f", float64(st.RatingSum)/float64(st.RatingCount))
+		}
+		note := tr(lang.Code, "plugin.ratingNone")
+		if st.RatingCount > 0 {
+			note = trn(lang.Code, "plugin.ratingSummary", st.RatingCount, avg, st.RatingCount)
+		}
+		// 与模板同一处留白：两句文案之间必须有一个空格，否则英文会连成一串。
+		if score > 0 {
+			note += " " + trn(lang.Code, "plugin.ratingMine", score, score)
+		} else {
+			note += " " + tr(lang.Code, "plugin.ratingCleared")
+		}
+		c.JSON(http.StatusOK, gin.H{"ok": true, "score": score, "avg": avg, "count": st.RatingCount, "note": note})
 		return
 	}
 	c.Redirect(http.StatusSeeOther, lang.Path("/plugins/"+e.ID)+"#rating")

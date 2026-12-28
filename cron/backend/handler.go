@@ -49,8 +49,10 @@ func (h *handler) handlers(c *gin.Context) {
 // GET /plugins/cron/jobs?keyword=&handler=&enabled=&page=&pageSize=
 func (h *handler) listJobs(c *gin.Context) {
 	page, size := response.ParsePage(c)
+	sortField, desc := response.ParseSort(c)
 	list, total, err := h.svc.ListJobs(c.Request.Context(), JobQuery{
-		Keyword: strings.TrimSpace(c.Query("keyword")), Handler: c.Query("handler"), Enabled: c.Query("enabled"),
+		Keyword: strings.TrimSpace(c.Query("keyword")), Handler: response.ParseList(c.Query("handler"), response.MaxFilterValues), Enabled: c.Query("enabled"),
+		Sort: sortField, Desc: desc,
 		Page: page, PageSize: size,
 	})
 	if err != nil {
@@ -102,19 +104,59 @@ func (h *handler) deleteJob(c *gin.Context) {
 	}
 }
 
-// POST /plugins/cron/jobs/:id/run
-func (h *handler) runJob(c *gin.Context) {
-	if id, ok := paramID(c); ok {
-		row, err := h.svc.RunNow(c.Request.Context(), id)
-		respond(c, row, err)
+// DELETE /plugins/cron/jobs?ids=1,2,3 —— 批量删除，权限码复用单条删除的 cron:edit。
+// ids 非法或整体为空由 response.ParseIDsQuery 直接 400，不退化成「删全部」。
+func (h *handler) deleteJobs(c *gin.Context) {
+	ids, err := response.ParseIDsQuery(c)
+	if err != nil {
+		response.Fail(c, err)
+		return
 	}
+	n, err := h.svc.DeleteJobs(c.Request.Context(), ids)
+	respond(c, gin.H{"deleted": n}, err)
+}
+
+// POST /plugins/cron/jobs/:id/run —— 可选 body {"params":"..."}：本次执行临时覆盖任务参数（不写回任务行）。
+func (h *handler) runJob(c *gin.Context) {
+	id, ok := paramID(c)
+	if !ok {
+		return
+	}
+	var body struct {
+		Params *string `json:"params"`
+	}
+	// body 缺省（不带参数直接跑）合法：旧客户端与「就用保存的参数」都走这条。
+	if c.Request.ContentLength > 0 && !response.BindJSON(c, &body) {
+		return
+	}
+	row, err := h.svc.RunNow(c.Request.Context(), id, body.Params)
+	respond(c, row, err)
+}
+
+// POST /plugins/cron/jobs/enabled {"ids":[...],"enabled":true} —— 批量启停（静态段先于 :id 注册）。
+func (h *handler) setJobsEnabled(c *gin.Context) {
+	var body struct {
+		IDs     []idgen.ID `json:"ids"`
+		Enabled bool       `json:"enabled"`
+	}
+	if !response.BindJSON(c, &body) {
+		return
+	}
+	if len(body.IDs) == 0 {
+		response.Fail(c, badReq("cron.ids_required"))
+		return
+	}
+	n, err := h.svc.SetJobsEnabled(c.Request.Context(), body.IDs, body.Enabled)
+	respond(c, gin.H{"updated": n}, err)
 }
 
 // GET /plugins/cron/logs?jobId=&status=&page=&pageSize=
 func (h *handler) listLogs(c *gin.Context) {
 	page, size := response.ParsePage(c)
+	sortField, desc := response.ParseSort(c)
 	list, total, err := h.svc.ListLogs(c.Request.Context(), LogQuery{
-		JobID: c.Query("jobId"), Status: c.Query("status"), Page: page, PageSize: size,
+		JobIDs: response.ParseFilterIDs(c.Query("jobId"), response.MaxFilterValues), Status: response.ParseList(c.Query("status"), response.MaxFilterValues),
+		Sort: sortField, Desc: desc, Page: page, PageSize: size,
 	})
 	if err != nil {
 		response.Fail(c, err)

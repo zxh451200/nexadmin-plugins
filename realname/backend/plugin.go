@@ -13,6 +13,7 @@ import (
 	"nexadmin/core"
 	"nexadmin/core/middleware"
 	"nexadmin/core/plugin"
+	"nexadmin/core/tenant"
 )
 
 // 权限码与 plugin.yaml 的 menu.perm、前端 route.tsx 保持一致。
@@ -20,21 +21,23 @@ const (
 	PermList   = "realname:list"
 	PermVerify = "realname:verify"
 	PermConfig = "realname:config"
+	PermDelete = "realname:delete"
 )
 
 // 建表由运行时执行 plugins/realname/migrations/<引擎>/*.sql（安装时 CLI 拷贝），插件自己不做迁移。
 var _ = plugin.Starter(nil)
 
 func init() {
-	plugin.Register(plugin.Plugin{
-		ID: "realname", Name: "证件实名", Version: "0.1.0", Edition: plugin.Free,
-		Module: &module{},
-	})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 type module struct{}
 
 func (*module) Name() string { return "realname" }
+
+func (*module) TenantTables() []tenant.Table {
+	return []tenant.Table{{Name: "plg_realname_config", Column: "tenant_id"}}
+}
 
 func (*module) Register(r *gin.RouterGroup, d *core.Deps) {
 	h := &handler{svc: NewService(d.DB, d.Cache, d.Log)}
@@ -42,6 +45,13 @@ func (*module) Register(r *gin.RouterGroup, d *core.Deps) {
 	g := r.Group("/plugins/realname")
 	g.POST("/parse", core.Perm(PermList), h.parse)
 	g.GET("/verifications", core.Perm(PermList), h.list)
+	g.GET("/verifications/export", core.Perm(PermList), h.exportVerifications)
+	// 台账是审计留痕：删除本身也要进操作日志。
+	g.DELETE("/verifications",
+		core.Perm(PermDelete),
+		d.OperLogMiddleware("realname", "delete"),
+		h.deleteVerifications,
+	)
 	g.GET("/config", core.Perm(PermConfig), h.getConfig)
 	g.PUT("/config", core.Perm(PermConfig), h.putConfig)
 	// 在线核验是按次计费的外部调用：限流 + 每日额度 + 行为留痕，缺任一层都会把账单和审计敞着。

@@ -21,6 +21,7 @@ import (
 	"nexadmin/core/secret"
 	"nexadmin/core/tenant"
 	"nexadmin/pkg/idcard"
+	"nexadmin/pkg/idgen"
 	"nexadmin/pkg/mask"
 )
 
@@ -80,7 +81,7 @@ func (s *Service) Parse(idType, number string) (*ParseView, error) {
 	if err := checkIdType(idType); err != nil {
 		return nil, err
 	}
-	info, err := idcard.Parse(number, lookupRegion)
+	info, err := idcard.Parse(number, region.Trail)
 	if err != nil {
 		return &ParseView{
 			Status:       StatusInvalid,
@@ -246,18 +247,24 @@ func (s *Service) record(ctx context.Context, row *Verification) error {
 // ListQuery 是台账筛选条件。
 type ListQuery struct {
 	Keyword string
-	Status  string
-	Scope   *datascope.Scope
+	// Status 逗号拼接多值（?status=valid,invalid），空 = 不限；取值仍按 StatusSet 校验。
+	Status []string
+	Scope  *datascope.Scope
 	// Latest 为真时同一号码只展示最近一次结论（默认），重复提交折叠成一行。
-	Latest   bool
+	Latest bool
+	// From/To 是核验时间窗（created_at，左闭右开）；零值 = 不限。
+	From     time.Time
+	To       time.Time
 	Page     int
 	PageSize int
 }
 
 // ListVerifications 按数据范围裁剪台账：受限账号只看自己发起的核验。
 func (s *Service) ListVerifications(ctx context.Context, q ListQuery) ([]Verification, int64, error) {
-	if q.Status != "" && !StatusSet[q.Status] {
-		return nil, 0, response.BadRequest("realname.status_invalid")
+	for _, st := range q.Status {
+		if !StatusSet[st] {
+			return nil, 0, response.BadRequest("realname.status_invalid")
+		}
 	}
 	tx := s.db.WithContext(ctx).Model(&Verification{})
 	if q.Scope != nil {
@@ -268,8 +275,9 @@ func (s *Service) ListVerifications(ctx context.Context, q ListQuery) ([]Verific
 	kw := strings.TrimSpace(q.Keyword)
 	if kw != "" {
 		like := "%" + kw + "%"
-		tx = tx.Where("name_masked LIKE ? OR number_masked LIKE ? OR remark LIKE ?", like, like, like)
+		tx = tx.Where("LOWER(name_masked) LIKE LOWER(?) OR LOWER(number_masked) LIKE LOWER(?) OR LOWER(remark) LIKE LOWER(?)", like, like, like)
 	}
+	tx = applyRange(tx, q)
 	if q.Latest {
 		folded, ok := s.foldLatest(ctx, tx, q, kw)
 		if ok {
@@ -278,8 +286,8 @@ func (s *Service) ListVerifications(ctx context.Context, q ListQuery) ([]Verific
 		// 取不到租户上下文时不折叠：折叠必须建立在租户边界上，宁可多列几行也不跨租户取号。
 	}
 	// 结论筛选放在折叠之后：语义是"每个号码最新一次的结论"，而不是"最新一次恰好是该结论的行"。
-	if q.Status != "" {
-		tx = tx.Where("status = ?", q.Status)
+	if len(q.Status) > 0 {
+		tx = tx.Where("status IN ?", q.Status)
 	}
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
@@ -319,9 +327,69 @@ func (s *Service) foldLatest(ctx context.Context, tx *gorm.DB, q ListQuery, kw s
 	}
 	if kw != "" {
 		like := "%" + kw + "%"
-		inner = inner.Where("name_masked LIKE ? OR number_masked LIKE ? OR remark LIKE ?", like, like, like)
+		inner = inner.Where("LOWER(name_masked) LIKE LOWER(?) OR LOWER(number_masked) LIKE LOWER(?) OR LOWER(remark) LIKE LOWER(?)", like, like, like)
 	}
+	inner = applyRange(inner, q)
 	return tx.Where("id IN (?)", inner.Group("number_hash")), true
+}
+
+// applyRange 把时间窗条件加到台账查询上；折叠子查询与外层必须同条件，语义才是
+// 「时间窗内每个号码最新一次结论」。
+func applyRange(tx *gorm.DB, q ListQuery) *gorm.DB {
+	if !q.From.IsZero() {
+		tx = tx.Where("created_at >= ?", q.From)
+	}
+	if !q.To.IsZero() {
+		tx = tx.Where("created_at < ?", q.To)
+	}
+	return tx
+}
+
+// exportMaxRows 是台账导出的行数上限：台账是审计流水，超出上限就该用更窄的筛选分批导。
+const exportMaxRows = 20000
+
+// ExportVerifications 按当前筛选导出台账（复用列表查询与数据范围裁剪，只放大页容量）。
+func (s *Service) ExportVerifications(ctx context.Context, q ListQuery) ([]Verification, error) {
+	q.Page, q.PageSize = 1, exportMaxRows
+	rows, _, err := s.ListVerifications(ctx, q)
+	return rows, err
+}
+
+// DeleteVerifications 删除台账行。受限账号只能删自己发起的记录：
+// 只要有一个 id 不在范围内就整批拒绝，避免"删了一半"之后调用方不知道哪些已删。
+func (s *Service) DeleteVerifications(ctx context.Context, ids []idgen.ID, scope *datascope.Scope) (int64, error) {
+	uniq := make([]idgen.ID, 0, len(ids))
+	seen := make(map[idgen.ID]bool, len(ids))
+	for _, id := range ids {
+		if id == 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		uniq = append(uniq, id)
+	}
+	if len(uniq) == 0 {
+		return 0, response.BadRequest("error.bad_request")
+	}
+	build := func() *gorm.DB {
+		tx := s.db.WithContext(ctx).Model(&Verification{}).Where("id IN ?", uniq)
+		if scope != nil {
+			if cond, args, limited := scope.UserIDCond("operator_id"); limited {
+				tx = tx.Where(cond, args...)
+			}
+		}
+		return tx
+	}
+	if scope.Limited() {
+		var n int64
+		if err := build().Count(&n).Error; err != nil {
+			return 0, err
+		}
+		if denied := len(uniq) - int(n); denied > 0 {
+			return 0, datascope.Forbidden(ctx, "datascope.resource.realname", denied)
+		}
+	}
+	res := build().Delete(&Verification{})
+	return res.RowsAffected, res.Error
 }
 
 // ConfigView 是配置回显：密钥只回「有没有」，真值不下发浏览器。
@@ -537,40 +605,6 @@ func (s *Service) cacheStore(ctx context.Context, key, status, message string) {
 		return
 	}
 	_ = s.cache.Set(ctx, key, string(raw), verifyCacheTTL)
-}
-
-// lookupRegion 逐级回退解析归属地：省 → 地 → 县，返回最深命中的路径与层级。
-//
-// 区划快照粒度不一（有的只同步到地级）、撤县设区、快照年份滞后，都会让身份证前 6 位
-// 查不到县级。这些都不算号码非法——合法性由校验位与出生日期决定，归属地只是附带信息。
-// 只有连省级都认不出（如 99xxxx）才判码不对。
-func lookupRegion(code string) (path []string, level int) {
-	if len(code) != 6 {
-		return nil, 0
-	}
-	levels := []string{code[:2] + "0000", code[:4] + "00", code}
-	for i, c := range levels {
-		if i > 0 && c == levels[i-1] {
-			continue // 直辖市、省直辖县级单位：上级与本级代码同形
-		}
-		name, found := region.Name(c)
-		if !found {
-			if h, historical := region.HistoricalInfo(c); historical {
-				name = h.Name
-			} else {
-				continue
-			}
-		}
-		if name == "" {
-			continue
-		}
-		if len(path) > 0 && path[len(path)-1] == name {
-			continue // 同名层级不重复列
-		}
-		path = append(path, name)
-		level = i + 1
-	}
-	return path, level
 }
 
 func checkIdType(idType string) error {

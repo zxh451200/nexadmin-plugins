@@ -6,6 +6,7 @@ import (
 
 	"gorm.io/gorm"
 
+	"nexadmin/core"
 	"nexadmin/core/auth"
 	"nexadmin/pkg/idgen"
 )
@@ -14,8 +15,9 @@ import (
 type DatasetForm struct {
 	Name    string   `json:"name"`
 	Source  string   `json:"source"`
-	Columns []string `json:"columns"`
+	Columns []string `json:"columns"` // 主表裸列名或 "关联表.列"（关联须在 Joins 里声明）
 	Filters []Filter `json:"filters"`
+	Joins   []Join   `json:"joins,omitempty"`
 	Remark  string   `json:"remark"`
 }
 
@@ -26,6 +28,7 @@ type DatasetView struct {
 	Source    string   `json:"source"`
 	Columns   []string `json:"columns"`
 	Filters   []Filter `json:"filters"`
+	Joins     []Join   `json:"joins,omitempty"`
 	Remark    string   `json:"remark"`
 	CreatedAt string   `json:"createdAt"`
 	UpdatedAt string   `json:"updatedAt"`
@@ -38,7 +41,10 @@ func datasetView(d Dataset, cfg DatasetConfig) DatasetView {
 	if cfg.Filters == nil {
 		cfg.Filters = []Filter{}
 	}
-	return DatasetView{ID: d.ID, Name: d.Name, Source: d.Source, Columns: cfg.Columns, Filters: cfg.Filters, Remark: d.Remark,
+	if cfg.Joins == nil {
+		cfg.Joins = []Join{}
+	}
+	return DatasetView{ID: d.ID, Name: d.Name, Source: d.Source, Columns: cfg.Columns, Filters: cfg.Filters, Joins: cfg.Joins, Remark: d.Remark,
 		CreatedAt: d.CreatedAt.UTC().Format(timeFmt), UpdatedAt: d.UpdatedAt.UTC().Format(timeFmt)}
 }
 
@@ -52,7 +58,8 @@ func (s *Service) checkDataset(f DatasetForm) (*Target, DatasetConfig, error) {
 	if badText(f.Name, 100, true) || badText(f.Remark, 255, false) {
 		return nil, DatasetConfig{}, specErr("report.name_invalid")
 	}
-	tg, err := s.reg.Target(f.Source, f.Columns)
+	// 关联与列引用一起过 DatasetTarget：带点列必须匹配已声明关联，表/列都在白名单。
+	tg, err := s.reg.DatasetTarget(f.Source, f.Columns, f.Joins)
 	if err != nil {
 		return nil, DatasetConfig{}, err
 	}
@@ -76,7 +83,11 @@ func (s *Service) checkDataset(f DatasetForm) (*Target, DatasetConfig, error) {
 	if fs == nil {
 		fs = []Filter{}
 	}
-	return tg, DatasetConfig{Columns: cols, Filters: fs}, nil
+	js := f.Joins
+	if js == nil {
+		js = []Join{}
+	}
+	return tg, DatasetConfig{Columns: cols, Filters: fs, Joins: js}, nil
 }
 
 // SaveDataset 创建（id=0）或更新数据集。
@@ -122,15 +133,15 @@ func (s *Service) SaveDataset(ctx context.Context, id idgen.ID, f DatasetForm) (
 	return &v, nil
 }
 
-// ListDatasets 分页列出本租户的数据集。
-func (s *Service) ListDatasets(ctx context.Context, keyword string, page, size int) ([]DatasetView, int64, error) {
+// ListDatasets 分页列出本租户的数据集；表头排序白名单外回退默认的 id DESC。
+func (s *Service) ListDatasets(ctx context.Context, keyword, sort string, desc bool, page, size int) ([]DatasetView, int64, error) {
 	tx, err := s.scoped(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	tx = tx.Model(&Dataset{})
 	if keyword != "" {
-		tx = tx.Where("name LIKE ?", "%"+likeEscape(keyword)+"%")
+		tx = tx.Where("LOWER(name) LIKE LOWER(?)", "%"+likeEscape(keyword)+"%")
 	}
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
@@ -138,7 +149,13 @@ func (s *Service) ListDatasets(ctx context.Context, keyword string, page, size i
 	}
 	off, lim := pageOf(page, size)
 	var rows []Dataset
-	if err := tx.Order("id DESC").Offset(off).Limit(lim).Find(&rows).Error; err != nil {
+	// 排序白名单：名称/创建/更新时间，白名单外回退 id（与既有默认序一致）
+	if err := tx.Order(core.OrderBy(sort, desc, map[string]string{
+		"name":       "name",
+		"created_at": "created_at",
+		"updated_at": "updated_at",
+		"id":         "id",
+	}, "id")).Offset(off).Limit(lim).Find(&rows).Error; err != nil {
 		return nil, 0, dbErr(err)
 	}
 	out := make([]DatasetView, 0, len(rows))
@@ -222,7 +239,7 @@ type DatasetOption struct {
 
 // ListDatasetOptions 列出本租户的数据集及其可用字段。白名单已撤销的数据集字段为空（编辑器里不可再选）。
 func (s *Service) ListDatasetOptions(ctx context.Context) ([]DatasetOption, error) {
-	list, _, err := s.ListDatasets(ctx, "", 1, 200)
+	list, _, err := s.ListDatasets(ctx, "", "", true, 1, 200)
 	if err != nil {
 		return nil, err
 	}

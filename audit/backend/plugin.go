@@ -20,16 +20,14 @@ import (
 
 	"nexadmin/core"
 	"nexadmin/core/plugin"
+	"nexadmin/core/tenant"
 )
 
 // 建表由运行时执行 plugins/audit/migrations/<引擎>/*.sql（安装时 CLI 拷贝），插件自己不做迁移。
 var _ plugin.Starter = (*module)(nil)
 
 func init() {
-	plugin.Register(plugin.Plugin{
-		ID: "audit", Name: "数据变更审计", Version: "1.0.0", Edition: plugin.Pro,
-		Module: &module{},
-	})
+	plugin.Register(plugin.Plugin{Module: &module{}})
 }
 
 type module struct {
@@ -50,6 +48,10 @@ func (m *module) init(d *core.Deps) {
 
 func (*module) Name() string { return "audit" }
 
+func (*module) TenantTables() []tenant.Table {
+	return []tenant.Table{{Name: "plg_audit_config", Column: "tenant_id"}}
+}
+
 // Register 注册路由。
 func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	m.init(d)
@@ -57,6 +59,7 @@ func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	h := &handler{svc: m.svc}
 	g := r.Group("/plugins/audit")
 	g.GET("/logs", core.Perm("audit:list"), h.listLogs)
+	g.GET("/logs/export", core.Perm("audit:list"), h.exportLogs)
 	g.GET("/logs/:id", core.Perm("audit:list"), h.getLog)
 	g.GET("/log-tables", core.Perm("audit:list"), h.logTables)
 	g.GET("/config", core.Perm("audit:config"), h.getConfig)

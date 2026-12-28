@@ -33,8 +33,10 @@ export interface AuditConfig {
 }
 
 export interface LogQuery extends PageQuery {
+  /** 逗号分隔多值表名 */
   table?: string
   operator?: string
+  /** 逗号分隔多值：create,update,delete */
   action?: string
   from?: string
   to?: string
@@ -57,6 +59,11 @@ export function useLogDetail(id?: string) {
     queryFn: () => api.get<AuditLogDetail>(`${BASE}/logs/${id}`),
     enabled: !!id,
   })
+}
+
+/** 按当前筛选导出（不带分页，服务端行数封顶 20000）；silent：错误由页面捕获后 toast。 */
+export function fetchAuditLogsForExport(query: Omit<LogQuery, 'page' | 'pageSize'>): Promise<AuditLog[]> {
+  return api.get<AuditLog[]>(`${BASE}/logs/export`, query, { silent: true })
 }
 
 export function useLogTables() {

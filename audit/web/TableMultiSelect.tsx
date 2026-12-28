@@ -46,7 +46,7 @@ export function TableMultiSelect({ options, value, onChange, disabled, 'aria-lab
             <ChevronsUpDown className="ms-2 h-4 w-4 shrink-0 opacity-50" aria-hidden="true" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-[--radix-popover-trigger-width] min-w-64 p-0" align="start">
+        <PopoverContent className="w-(--radix-popover-trigger-width) min-w-64 p-0" align="start">
           <Command>
             <CommandInput placeholder={t('plugin_audit.scope.search')} />
             <CommandList>
@@ -54,7 +54,7 @@ export function TableMultiSelect({ options, value, onChange, disabled, 'aria-lab
               <CommandGroup>
                 {options.map((name) => (
                   <CommandItem key={name} value={name} onSelect={() => toggle(name)}>
-                    <Check className={selected.has(name) ? 'h-4 w-4 opacity-100' : 'h-4 w-4 opacity-0'} aria-hidden="true" />
+                    <Check className={selected.has(name) ? 'h-4 w-4 text-primary opacity-100' : 'h-4 w-4 text-primary opacity-0'} aria-hidden="true" />
                     <span className="font-mono text-xs">{name}</span>
                   </CommandItem>
                 ))}
