@@ -1,0 +1,67 @@
+id: tenant
+name: 租户与套餐
+version: 1.0.0
+description: 多租户运营：租户与套餐、额度与到期控制、域名绑定、用量统计与租户自助资料；不安装则框架按单租户运行。
+author: NexAdmin
+edition: free
+requires_nexadmin: ">=0.2.0"
+migration_target: platform
+menus:
+  - parent: /
+    type: dir
+    title: plugin_tenant.tenant.menuDir
+    path: /tenant
+    icon: Building2
+    sort: 90
+  - parent: /tenant
+    type: menu
+    title: plugin_tenant.tenant.menu
+    path: /tenant/list
+    component: plugins/tenant/tenant/TenantPage
+    perm: tenant:list
+    icon: Building2
+    sort: 10
+  - parent: tenant:list
+    type: button
+    title: plugin_tenant.tenant.create
+    perm: tenant:create
+  - parent: tenant:list
+    type: button
+    title: plugin_tenant.tenant.edit
+    perm: tenant:update
+  - parent: tenant:list
+    type: button
+    title: plugin_tenant.tenant.delete
+    perm: tenant:delete
+  - parent: /tenant
+    type: menu
+    title: plugin_tenant.tenantPkg.menu
+    path: /tenant/package
+    component: plugins/tenant/tenant-package/TenantPackagePage
+    perm: tenant:pkgList
+    icon: Package
+    sort: 20
+  - parent: tenant:pkgList
+    type: button
+    title: plugin_tenant.tenantPkg.create
+    perm: tenant:pkgCreate
+  - parent: tenant:pkgList
+    type: button
+    title: plugin_tenant.tenantPkg.edit
+    perm: tenant:pkgUpdate
+  - parent: tenant:pkgList
+    type: button
+    title: plugin_tenant.tenantPkg.delete
+    perm: tenant:pkgDelete
+  - parent: /tenant
+    type: menu
+    title: plugin_tenant.tenantSelf.menu
+    path: /tenant/self
+    component: plugins/tenant/tenant-self/TenantSelfPage
+    perm: tenant:selfView
+    icon: Building2
+    sort: 30
+  - parent: tenant:selfView
+    type: button
+    title: plugin_tenant.tenantSelf.update
+    perm: tenant:selfUpdate

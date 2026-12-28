@@ -1,0 +1,17 @@
+tenant:
+  domain_invalid: 域名格式不正确
+  domain_reserved: 该域名为保留域名，不能绑定
+  domain_taken: 域名已被其他租户绑定
+  admin_invalid: 租户管理员账号、密码或邮箱不符合要求
+  contact_email_invalid: 联系邮箱格式不正确
+  logo_invalid: Logo 地址必须是站内路径或 http(s) 链接
+  context_required: "缺少租户上下文"
+  expire_invalid: "到期时间格式不正确"
+  package_in_use: "套餐仍被租户使用，不能删除"
+  package_not_found: "租户套餐不存在"
+  package_name_taken: "该套餐名称已存在"
+  package_disabled: "所选套餐已停用，请改选启用的套餐"
+  package_menus_required: "请至少勾选一个菜单，或显式开启「不限制菜单」"
+  package_downgrade_exceeded: "当前用量超过目标套餐的有效额度，无法降级"
+  status_invalid: "租户状态不正确"
+  tenant_in_use: "该租户名下仍有 %s 等数据，先清空租户内用户与业务数据后再删除"
