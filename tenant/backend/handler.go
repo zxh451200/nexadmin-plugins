@@ -80,6 +80,25 @@ func (h *Handler) GetPackage(c *gin.Context) {
 	}
 }
 
+// PackageTenants GET /tenant-packages/:id/tenants：分页查看套餐下已绑定的租户。
+func (h *Handler) PackageTenants(c *gin.Context) {
+	id, ok := pathID(c)
+	if !ok {
+		return
+	}
+	if _, err := h.svc.GetPackage(c.Request.Context(), id); err != nil {
+		response.Fail(c, err)
+		return
+	}
+	page, size := response.ParsePage(c)
+	list, total, err := h.svc.ListTenantsByPackage(c.Request.Context(), id, page, size)
+	if err != nil {
+		response.Fail(c, err)
+		return
+	}
+	response.Page(c, list, total, page, size)
+}
+
 func (h *Handler) CreatePackage(c *gin.Context) {
 	var in PackageInput
 	if response.BindJSON(c, &in) {
@@ -139,6 +158,14 @@ func (h *Handler) GetTenant(c *gin.Context) {
 func (h *Handler) Usage(c *gin.Context) {
 	if id, ok := pathID(c); ok {
 		v, err := h.svc.Usage(c.Request.Context(), id)
+		result(c, v, err)
+	}
+}
+
+// Usages GET /tenants/usage?ids=1,2,3：批量返回一组租户的用量与有效额度。
+func (h *Handler) Usages(c *gin.Context) {
+	if ids, ok := queryIDs(c); ok {
+		v, err := h.svc.Usages(c.Request.Context(), ids)
 		result(c, v, err)
 	}
 }

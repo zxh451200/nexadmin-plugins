@@ -171,7 +171,7 @@ export default function TenantSelfPage() {
     e.preventDefault()
     const next: typeof errors = {}
     if (form.contactEmail && !EMAIL_RE.test(form.contactEmail.trim())) next.contactEmail = t('plugin_tenant.tenantSelf.errors.email')
-    if (form.logoUrl && !/^https?:\/\/[^\s]+$/i.test(form.logoUrl.trim()) && !/^\/(?!\/)/.test(form.logoUrl.trim())) {
+    if (!isValidLogoUrl(form.logoUrl)) {
       next.logoUrl = t('plugin_tenant.tenantSelf.errors.logo')
     }
     setErrors(next)
@@ -180,7 +180,7 @@ export default function TenantSelfPage() {
       { ...form, contactEmail: form.contactEmail.trim(), logoUrl: form.logoUrl.trim() },
       {
         onSuccess: () => toast.success(t('plugin_tenant.tenantSelf.profile.saved')),
-        onError: () => toast.error(t('plugin_tenant.tenantSelf.profile.saveFailed')),
+        onError: (e) => toast.error(e instanceof Error ? e.message : t('plugin_tenant.tenantSelf.profile.saveFailed')),
       },
     )
   }
@@ -231,12 +231,13 @@ export default function TenantSelfPage() {
               <InfoRow label={t('plugin_tenant.tenantSelf.info.expire')}>{new Date(data.expireAt).toLocaleDateString(i18n.language)}</InfoRow>
               <InfoRow label={t('plugin_tenant.tenantSelf.info.ai')}>
                 {data.aiEnabled
-                  ? data.aiDailyQuota > 0
-                    ? t('plugin_tenant.tenantSelf.aiPerDay', { count: data.aiDailyQuota })
-                    : t('plugin_tenant.tenantSelf.unlimited')
+                  ? t('plugin_tenant.tenantSelf.aiUsedToday', {
+                      used: data.aiUsedToday ?? u.aiUsedToday ?? 0,
+                      quota: data.aiDailyQuota > 0 ? t('plugin_tenant.tenantSelf.aiPerDay', { count: data.aiDailyQuota }) : t('plugin_tenant.tenantSelf.unlimited'),
+                    })
                   : t('plugin_tenant.tenantSelf.disabled')}
               </InfoRow>
-              <InfoRow label={t('plugin_tenant.tenantSelf.info.status')}>{t(`plugin_tenant.tenantSelf.status.${data.status}`)}</InfoRow>
+              <InfoRow label={t('plugin_tenant.tenantSelf.info.status')}>{t(`plugin_tenant.tenantSelf.status.${status}`)}</InfoRow>
             </dl>
           </CardContent>
         </Card>
@@ -253,6 +254,7 @@ export default function TenantSelfPage() {
               series={[
                 { key: 'users', label: t('plugin_tenant.tenantSelf.usage.users') },
                 { key: 'roles', label: t('plugin_tenant.tenantSelf.usage.roles') },
+                { key: 'storageMB', label: t('plugin_tenant.tenantSelf.usage.storage') },
               ]}
             />
           )}

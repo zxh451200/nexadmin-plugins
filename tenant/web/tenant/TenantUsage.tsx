@@ -3,7 +3,7 @@ import { cn } from '@/lib/utils'
 import { Badge } from '@/framework/ui/badge'
 import { Progress } from '@/framework/ui/progress'
 import { Skeleton } from '@/framework/ui/skeleton'
-import { useTenantUsage } from './api'
+import { useTenantUsage, type TenantUsage } from './api'
 
 const DAY = 86400000
 
@@ -48,10 +48,13 @@ function UsageBar({ label, used, max, format }: { label: string; used: number; m
   )
 }
 
-/** 租户列表里的用量单元格：用户数与存储 */
-export function TenantUsageCell({ id }: { id: string }) {
+/** 租户列表里的用量单元格：优先用批量接口的结果，未提供时回退单条查询 */
+export function TenantUsageCell({ id, usage }: { id: string; usage?: TenantUsage }) {
   const { t } = useTranslation()
-  const { data, isLoading, isError } = useTenantUsage(id)
+  const single = useTenantUsage(id, !usage)
+  const data = usage ?? single.data
+  const isLoading = !usage && single.isLoading
+  const isError = !usage && single.isError
   if (isLoading) return <Skeleton className="h-8 w-36" />
   if (isError || !data) return <span className="text-xs text-muted-foreground">—</span>
   return (

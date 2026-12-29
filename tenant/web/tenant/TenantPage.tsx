@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
-import { Ban, CalendarClock, CircleCheck, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Ban, CalendarClock, CircleCheck, CircleSlash, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react'
 import i18n from 'i18next'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -37,6 +37,7 @@ import {
   useResetTenantAdmin,
   useSaveTenant,
   useSetTenantStatus,
+  useTenantUsages,
   useTenants,
   type TenantRow,
 } from './api'
@@ -193,6 +194,9 @@ export default function TenantPage() {
     sort,
     desc,
   })
+  const pageIds = useMemo(() => (data?.list ?? []).map((r) => r.id), [data?.list])
+  const usages = useTenantUsages(pageIds)
+
   const save = useSaveTenant()
   const renew = useRenewTenant()
   const setStatus = useSetTenantStatus()
@@ -202,7 +206,7 @@ export default function TenantPage() {
   // 含已停用套餐：存量租户可能仍绑定在下架套餐上，筛选/表格/编辑回显都要能解析
   const pkgs = useQuery({
     queryKey: ['tenant', 'pkg-options', 'includeDisabled'],
-    queryFn: () => api.get<{ id: string; name: string; status: string }[]>('/tenant-packages/options?includeDisabled=true'),
+    queryFn: () => api.get<{ id: string; name: string; status: string }[]>('/plugins/tenant/tenant-packages/options?includeDisabled=true'),
     staleTime: 60 * 1000,
   })
   const suffix = t('plugin_tenant.tenant.pkgDisabled')
@@ -317,6 +321,16 @@ export default function TenantPage() {
     }
   }
 
+  const expireTenant = async (row: TenantRow) => {
+    if (!(await confirm({ destructive: true, description: t('plugin_tenant.tenant.expireConfirm', { name: row.name }) }))) return
+    try {
+      await setStatus.mutateAsync({ id: row.id, status: 'expired' })
+      toast.success(t('common.operateSuccess'))
+    } catch (e) {
+      fail(e)
+    }
+  }
+
   const remove = async (ids: string[]) => {
     if (!(await confirm({ destructive: true, description: t('plugin_tenant.tenant.deleteConfirm', { count: ids.length }) }))) return
     try {
@@ -397,7 +411,7 @@ export default function TenantPage() {
         </div>
       ),
     },
-    { key: 'usage', title: t('plugin_tenant.tenant.usage.title'), mobile: 'hidden', render: (r) => <TenantUsageCell id={r.id} /> },
+    { key: 'usage', title: t('plugin_tenant.tenant.usage.title'), mobile: 'hidden', render: (r) => <TenantUsageCell id={r.id} usage={usages.data?.[r.id]} /> },
     { key: 'status', title: t('common.status'), mobile: 'hidden', render: (r) => statusTag(r) },
     { key: 'adminUsername', title: t('plugin_tenant.tenant.adminUsername'), mobile: 'hidden' },
     { key: 'createdAt', title: t('common.createdAt'), sortKey: 'created_at', mobile: 'hidden', render: (r) => <span className="num">{new Date(r.createdAt).toLocaleString(i18n.language)}</span> },
@@ -497,7 +511,8 @@ export default function TenantPage() {
             actions.push({ key: 'resetAdmin', label: t('plugin_tenant.tenant.resetAdmin'), icon: <KeyRound className="h-4 w-4" aria-hidden="true" />, onSelect: () => openResetAdmin(row) })
             if (row.status === 'active') {
               actions.push({ key: 'suspend', label: t('plugin_tenant.tenant.suspend'), icon: <Ban className="h-4 w-4 text-warning" aria-hidden="true" />, onSelect: () => void toggleStatus(row) })
-            } else if (row.status === 'suspended') {
+              actions.push({ key: 'expire', label: t('plugin_tenant.tenant.expire'), icon: <CircleSlash className="h-4 w-4 text-destructive" aria-hidden="true" />, onSelect: () => void expireTenant(row) })
+            } else {
               actions.push({ key: 'resume', label: t('plugin_tenant.tenant.resume'), icon: <CircleCheck className="h-4 w-4 text-success" aria-hidden="true" />, onSelect: () => void toggleStatus(row) })
             }
           }
@@ -563,7 +578,7 @@ export default function TenantPage() {
                       <FormLabel>{t('plugin_tenant.tenant.package')}</FormLabel>
                       <FormControl>
                         <RemoteSelect
-                          url="/tenant-packages/options?includeDisabled=true"
+                          url="/plugins/tenant/tenant-packages/options?includeDisabled=true"
                           value={field.value}
                           onChange={field.onChange}
                           allowClear={false}

@@ -6,6 +6,8 @@ export interface TenantSelfQuota {
   maxUsers: number
   storageMB: number
   maxStorageMB: number
+  /** 今日 AI 已用次数 */
+  aiUsedToday: number
   roles: number
   maxRoles: number
   expireAt: string
@@ -34,6 +36,8 @@ export interface TenantSelf {
   logoUrl: string
   aiEnabled: boolean
   aiDailyQuota: number
+  /** 今日 AI 已用次数（与 usage.aiUsedToday 一致） */
+  aiUsedToday: number
   usage: TenantSelfQuota
   trend: TenantSelfPoint[]
 }

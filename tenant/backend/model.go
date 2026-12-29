@@ -67,6 +67,8 @@ type Package struct {
 	AiDailyQuota     int    `gorm:"not null" json:"aiDailyQuota"`  // AI 每日调用次数，0 不限制
 	Status           string `gorm:"size:1;not null" json:"status"` // "1" 启用 "0" 停用
 	Remark           string `gorm:"size:500;not null" json:"remark,omitempty"`
+	// TenantCount 是绑定该套餐的租户数，查询时统计 plg_tenant 回填，不落库。
+	TenantCount int64 `gorm:"-" json:"tenantCount"`
 }
 
 // TableName 指定表名。
@@ -171,6 +173,7 @@ type Self struct {
 	LogoURL      string    `json:"logoUrl"`
 	AiEnabled    bool      `json:"aiEnabled"`
 	AiDailyQuota int       `json:"aiDailyQuota"`
+	AiUsedToday  int       `json:"aiUsedToday"`
 	Usage        Usage     `json:"usage"`
 	Trend        []Point   `json:"trend"`
 }
@@ -224,4 +227,5 @@ type Usage struct {
 	MaxRoles     int       `json:"maxRoles"`
 	ExpireAt     time.Time `json:"expireAt"`
 	DaysLeft     int       `json:"daysLeft"`
+	AiUsedToday  int       `json:"aiUsedToday"`
 }

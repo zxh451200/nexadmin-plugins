@@ -1,17 +1,20 @@
 package tenant
 
 import (
+	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 
+	"nexadmin/core/cache"
 	"nexadmin/core/response"
 	"nexadmin/pkg/idgen"
 )
@@ -147,5 +150,155 @@ func TestResolveMenuIDs(t *testing.T) {
 	got, err = resolveMenuIDs(testMenuDB(t, missing), []string{"user:list"}, nil, IDList{7})
 	if err != nil || len(got) != 1 || got[0] != 7 {
 		t.Errorf("表不存在应回退旧出厂 ID: %v %v", got, err)
+	}
+}
+
+func TestQuotaDowngradeExceeded(t *testing.T) {
+	oldPkg := &Package{MaxUsers: 20, MaxRoles: 5, MaxStorageMb: 100}
+	newPkg := &Package{MaxUsers: 5, MaxRoles: 3, MaxStorageMb: 50}
+	quotaOf := func(tenant *Tenant, pkg *Package) effectiveQuota {
+		u, r, s := effectiveLimits(tenant, pkg)
+		return effectiveQuota{u, r, s}
+	}
+	// 无覆盖：当前 8 用户超过下调后的 5，应拒绝。
+	plain := &Tenant{}
+	if !quotaDowngradeExceeded(quotaOf(plain, oldPkg), quotaOf(plain, newPkg), 8, 2, 10<<20) {
+		t.Error("无覆盖且用量超过新套餐上限应拒绝")
+	}
+	if quotaDowngradeExceeded(quotaOf(plain, oldPkg), quotaOf(plain, newPkg), 4, 2, 10<<20) {
+		t.Error("用量未超新套餐上限应放行")
+	}
+	// 有租户级覆盖：覆盖维度不受套餐下调影响（8 用户 > 新套餐 5，但覆盖为 20）。
+	override := 20
+	withOverride := &Tenant{MaxUsers: &override}
+	if quotaDowngradeExceeded(quotaOf(withOverride, oldPkg), quotaOf(withOverride, newPkg), 8, 2, 10<<20) {
+		t.Error("有租户级覆盖的维度不应受套餐下调影响")
+	}
+	// 有覆盖的维度豁免，但另一未覆盖维度超额仍应拒绝（角色 4 > 新套餐 3）。
+	withOverride.MaxRoles = nil
+	if !quotaDowngradeExceeded(quotaOf(withOverride, oldPkg), quotaOf(withOverride, newPkg), 8, 4, 10<<20) {
+		t.Error("未覆盖维度超额仍应拒绝")
+	}
+	// 放宽套餐（新额度 0 = 不限）不算降级。
+	if quotaDowngradeExceeded(quotaOf(plain, newPkg), quotaOf(plain, &Package{MaxUsers: 0, MaxRoles: 0, MaxStorageMb: 0}), 99, 99, 999<<20) {
+		t.Error("放宽到不限不应拒绝")
+	}
+}
+
+// M-1 回归：adminUser 必须带 DeletedAt，使 Take 自动生成 deleted_at IS NULL，
+// 软删除的同名账号走补建分支而不是仅改密码。
+func TestAdminUserSoftDeleteSQL(t *testing.T) {
+	db := testMenuDB(t, &menuQueryDriver{})
+	var u adminUser
+	tx := db.Session(&gorm.Session{DryRun: true}).Where("tenant_id = ? AND username = ?", 1, "admin").Take(&u)
+	if tx.Error != nil {
+		t.Fatalf("DryRun Take: %v", tx.Error)
+	}
+	sql := tx.Statement.SQL.String()
+	lower := strings.ToLower(strings.ReplaceAll(sql, "`", ""))
+	if !strings.Contains(lower, "deleted_at is null") {
+		t.Errorf("adminUser 查询应自动过滤软删除行: %s", sql)
+	}
+}
+
+func TestExpiredCutoffAndGrace(t *testing.T) {
+	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	for _, grace := range []int{0, 3, 7} {
+		cutoff := expiredCutoff(now, grace)
+		if !cutoff.Equal(now.Add(-time.Duration(grace) * day)) {
+			t.Fatalf("grace=%d cutoff=%v", grace, cutoff)
+		}
+		cases := []struct {
+			name     string
+			expireAt time.Time
+			want     bool
+		}{
+			{"宽限期内", now.Add(-time.Duration(grace) * day).Add(time.Hour), false},
+			{"恰好到宽限边界", now.Add(-time.Duration(grace) * day), false},
+			{"刚超宽限期", now.Add(-time.Duration(grace) * day).Add(-time.Second), true},
+			{"远超宽限期", now.Add(-30 * day), true},
+			{"未到期", now.Add(day), false},
+			{"零值不限制", time.Time{}, false},
+		}
+		for _, c := range cases {
+			ten := Tenant{Status: StatusActive, ExpireAt: c.expireAt}
+			if got := expiredBy(now, ten, grace); got != c.want {
+				t.Errorf("grace=%d %s: expiredBy=%v want %v", grace, c.name, got, c.want)
+			}
+			sqlMatches := !c.expireAt.IsZero() && c.expireAt.After(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)) && c.expireAt.Before(cutoff)
+			if sqlMatches != c.want {
+				t.Errorf("grace=%d %s: SQL 条件与 StateAt 语义不一致", grace, c.name)
+			}
+		}
+	}
+	if !expiredBy(now, Tenant{Status: StatusExpired, ExpireAt: now.Add(day)}, 0) {
+		t.Error("库状态已是 expired 的租户应保持不可放行")
+	}
+}
+
+func TestUsageRetentionDay(t *testing.T) {
+	now := time.Date(2026, 6, 10, 23, 30, 0, 0, time.FixedZone("CST", 8*3600))
+	got := usageRetentionDay(now)
+	want := time.Date(2026, 3, 12, 0, 0, 0, 0, time.UTC).Format(dayLayout)
+	if got != want {
+		t.Errorf("保留起始日 = %s, want %s", got, want)
+	}
+}
+
+type stubCache struct {
+	vals map[string]string
+	err  error
+}
+
+func (c *stubCache) Get(_ context.Context, key string) (string, error) {
+	if c.err != nil {
+		return "", c.err
+	}
+	v, ok := c.vals[key]
+	if !ok {
+		return "", errors.New("miss")
+	}
+	return v, nil
+}
+func (*stubCache) Set(context.Context, string, string, time.Duration) error { return nil }
+func (*stubCache) Del(context.Context, ...string) error                     { return nil }
+func (*stubCache) Exists(context.Context, string) (bool, error)             { return false, nil }
+func (*stubCache) Close() error                                             { return nil }
+
+func TestAiQuotaKeyAndParse(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	day := time.Date(2026, 6, 10, 1, 0, 0, 0, loc) // UTC 仍是 6 月 9 日
+	want := cache.GlobalKey("ai", "quota", "12345", "20260610")
+	if got := aiQuotaKey(idgen.ID(12345), day); got != want {
+		t.Errorf("aiQuotaKey = %s, want %s", got, want)
+	}
+
+	svc := NewService(nil)
+	svc.aiLoc = loc
+	now := time.Now().In(loc)
+	key := aiQuotaKey(idgen.ID(12345), now)
+	c := &stubCache{vals: map[string]string{key: " 17 "}}
+	svc.cache = c
+	if got := svc.aiUsedToday(context.Background(), idgen.ID(12345)); got != 17 {
+		t.Errorf("有效计数应解析为 17, got %d", got)
+	}
+	for _, bad := range []string{"", "abc", "-1", "99999999999999999999"} {
+		c.vals[key] = bad
+		if got := svc.aiUsedToday(context.Background(), idgen.ID(12345)); got != 0 {
+			t.Errorf("非法值 %q 应按 0 处理, got %d", bad, got)
+		}
+	}
+	delete(c.vals, key)
+	if got := svc.aiUsedToday(context.Background(), idgen.ID(12345)); got != 0 {
+		t.Errorf("未命中应按 0 处理, got %d", got)
+	}
+	c.err = errors.New("cache down")
+	if got := svc.aiUsedToday(context.Background(), idgen.ID(12345)); got != 0 {
+		t.Errorf("缓存故障应按 0 处理, got %d", got)
+	}
+	svc.cache = nil
+	if got := svc.aiUsedToday(context.Background(), idgen.ID(12345)); got != 0 {
+		t.Errorf("未注入缓存应按 0 处理, got %d", got)
 	}
 }

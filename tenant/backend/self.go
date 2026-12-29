@@ -2,12 +2,15 @@ package tenant
 
 import (
 	"context"
+	"math"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"gorm.io/gorm/clause"
 
+	"nexadmin/core/cache"
 	"nexadmin/core/response"
 	ctenant "nexadmin/core/tenant"
 	"nexadmin/pkg/idgen"
@@ -59,7 +62,7 @@ func (s *Service) Self(ctx context.Context) (*Self, error) {
 		ExpireAt: t.ExpireAt, DaysLeft: days,
 		CompanyName: t.CompanyName, ContactName: t.ContactName, ContactPhone: t.ContactPhone,
 		ContactEmail: t.ContactEmail, LogoURL: t.LogoURL,
-		AiEnabled: t.AiEnabled, AiDailyQuota: info.AIDailyQuota,
+		AiEnabled: t.AiEnabled, AiDailyQuota: info.AIDailyQuota, AiUsedToday: usage.AiUsedToday,
 		Usage: *usage, Trend: trend,
 	}, nil
 }
@@ -123,11 +126,15 @@ func validLogoURL(raw string) bool {
 	}
 }
 
-// snapshot 幂等写入当天用量切片；唯一键 (tenant_id, day) 保证并发重复读也只留一行。
+// snapshot 幂等写入当天用量切片（Self 实时兜底）；唯一键 (tenant_id, day) 保证并发重复读也只留一行。
 func (s *Service) snapshot(ctx context.Context, id idgen.ID, u *Usage) error {
+	return s.snapshotAt(ctx, id, time.Now().UTC().Format(dayLayout), u.Users, u.Roles, u.StorageMB)
+}
+
+// snapshotAt 是 snapshot 与每日维护共用的幂等 upsert，允许显式指定 UTC 日期。
+func (s *Service) snapshotAt(ctx context.Context, id idgen.ID, day string, users, roles, storageMB int64) error {
 	row := &UsageDaily{
-		TenantID: id, Day: time.Now().UTC().Format(dayLayout),
-		Users: u.Users, Roles: u.Roles, StorageMB: u.StorageMB,
+		TenantID: id, Day: day, Users: users, Roles: roles, StorageMB: storageMB,
 	}
 	return s.db.WithContext(ctenant.Skip(ctx)).
 		Clauses(clause.OnConflict{
@@ -135,6 +142,35 @@ func (s *Service) snapshot(ctx context.Context, id idgen.ID, u *Usage) error {
 			DoUpdates: clause.AssignmentColumns([]string{"users", "roles", "storage_mb", "updated_at"}),
 		}).
 		Create(row).Error
+}
+
+// aiQuotaKey 与 core/ai/quota.go 的 quotaKey 保持完全一致的格式：
+// cache.GlobalKey("ai", "quota", tenantID, day.Format("20060102"))。
+// core/ai.quotaKey 未导出，这里按相同规则拼接；日期按站点时区（与 AI 网关 Now 一致），
+// 所以“今日”的切分点与 AI 网关配额重置点相同。
+func aiQuotaKey(tenantID idgen.ID, now time.Time) string {
+	return cache.GlobalKey("ai", "quota", tenantID.String(), now.Format("20060102"))
+}
+
+// aiUsedToday 读取缓存里的当天 AI 调用次数（十进制字符串）；
+// 缓存未命中、不可用或值非法一律按 0 处理，不影响主流程。
+func (s *Service) aiUsedToday(ctx context.Context, tenantID idgen.ID) int {
+	if s.cache == nil {
+		return 0
+	}
+	now := time.Now()
+	if s.aiLoc != nil {
+		now = now.In(s.aiLoc)
+	}
+	v, err := s.cache.Get(ctx, aiQuotaKey(tenantID, now))
+	if err != nil {
+		return 0
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+	if err != nil || n < 0 || n > math.MaxInt32 {
+		return 0
+	}
+	return int(n)
 }
 
 func (s *Service) trend(ctx context.Context, id idgen.ID) ([]Point, error) {

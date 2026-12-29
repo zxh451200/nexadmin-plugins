@@ -83,6 +83,8 @@ type adminUser struct {
 	District string
 	Remark   string
 	IsSuper  bool
+	// DeletedAt 与框架 sys_user 模型一致：Take/Create 自动过滤软删除行，避免重置密码改到已删除账号。
+	DeletedAt gorm.DeletedAt
 }
 
 func (adminUser) TableName() string { return "sys_user" }

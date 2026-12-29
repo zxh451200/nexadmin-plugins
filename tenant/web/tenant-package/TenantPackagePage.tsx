@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { Building2, ChevronLeft, ChevronRight, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import i18n from 'i18next'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -13,6 +13,7 @@ import { pageAfterDelete } from '@/framework/hooks/page-fallback'
 import { DataTable, type Column } from '@/framework/components/DataTable'
 import { DictSelect } from '@/framework/components/DictSelect'
 import { DictTag } from '@/framework/components/DictTag'
+import { EmptyState } from '@/framework/components/EmptyState'
 import { FilterBar } from '@/framework/components/FilterBar'
 import { FormGrid, FormGridFull, FormLayout } from '@/framework/components/FormLayout'
 import { PageContainer, PageHeader } from '@/framework/components/PageHeader'
@@ -29,6 +30,7 @@ import { Textarea } from '@/framework/ui/textarea'
 import {
   useDeleteTenantPackages,
   useMenuOptions,
+  usePackageTenants,
   useSaveTenantPackage,
   useTenantPackages,
   type TenantPackageRow,
@@ -85,6 +87,9 @@ export default function TenantPackagePage() {
   const [selected, setSelected] = useState<string[]>([])
   const [editing, setEditing] = useState<TenantPackageRow | null>(null)
   const [open, setOpen] = useState(false)
+  const [viewing, setViewing] = useState<TenantPackageRow | null>(null)
+  const [tenantPage, setTenantPage] = useState(1)
+  const tenantPageSize = 10
 
   const { data, isLoading, isError, isFetching, refetch } = useTenantPackages({
     page,
@@ -93,6 +98,7 @@ export default function TenantPackagePage() {
     status: filters.status,
   })
   const menus = useMenuOptions()
+  const boundTenants = usePackageTenants(viewing?.id ?? null, tenantPage, tenantPageSize)
   const save = useSaveTenantPackage()
   const del = useDeleteTenantPackages()
 
@@ -120,6 +126,10 @@ export default function TenantPackagePage() {
   const openForm = (row: TenantPackageRow | null) => {
     setEditing(row)
     setOpen(true)
+  }
+  const openBoundTenants = (row: TenantPackageRow) => {
+    setTenantPage(1)
+    setViewing(row)
   }
 
   const submit = form.handleSubmit(async (values) => {
@@ -161,6 +171,13 @@ export default function TenantPackagePage() {
       title: t('common.status'),
       mobile: 'sub',
       render: (r) => <DictTag dict="sys_status" value={r.status} />,
+    },
+    {
+      key: 'tenantCount',
+      title: t('plugin_tenant.tenantPkg.tenantCount'),
+      align: 'end',
+      mobile: 'hidden',
+      render: (r) => <span className="num">{r.tenantCount ?? 0}</span>,
     },
     {
       key: 'menuIds',
@@ -290,9 +307,12 @@ export default function TenantPackagePage() {
         )}
         rowActions={(row) => {
           const actions: RowActionItem[] = []
+          if (has('tenant:update') || has('tenant:list')) {
+            actions.push({ key: 'tenants', label: t('plugin_tenant.tenantPkg.viewTenants'), icon: <Building2 className="size-4" aria-hidden="true" />, onSelect: () => openBoundTenants(row) })
+          }
           if (has('tenant:pkgUpdate')) actions.push({ key: 'edit', label: t('common.edit'), icon: <Pencil className="size-4" aria-hidden="true" />, onSelect: () => openForm(row) })
           if (has('tenant:pkgDelete')) actions.push({ key: 'delete', label: t('common.delete'), icon: <Trash2 className="size-4" aria-hidden="true" />, onSelect: () => void remove([row.id]), destructive: true })
-          return <RowActions actions={actions} primaryKey="edit" />
+          return <RowActions actions={actions} primaryKey={has('tenant:pkgUpdate') ? 'edit' : 'tenants'} />
         }}
       />
 
@@ -469,6 +489,96 @@ export default function TenantPackagePage() {
             </FormGrid>
           </FormLayout>
         </Form>
+      </ResponsiveDialog>
+
+      <ResponsiveDialog
+        open={!!viewing}
+        onOpenChange={(o) => !o && setViewing(null)}
+        size="lg"
+        title={t('plugin_tenant.tenantPkg.boundTenants')}
+        description={viewing?.name}
+        footer={
+          <Button type="button" variant="outline" onClick={() => setViewing(null)}>
+            {t('common.close')}
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-3">
+          <div className="hidden items-center gap-x-4 rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground sm:flex">
+            <span className="min-w-0 flex-1">{t('plugin_tenant.tenant.name')}</span>
+            <span className="w-40 shrink-0">{t('plugin_tenant.tenant.domain')}</span>
+            <span className="w-20 shrink-0">{t('common.status')}</span>
+            <span className="w-28 shrink-0 text-end">{t('plugin_tenant.tenant.expireAt')}</span>
+          </div>
+          {boundTenants.isLoading ? (
+            <div className="flex items-center justify-center py-8">
+              <Loader2 className="size-5 animate-spin text-muted-foreground" aria-hidden="true" />
+            </div>
+          ) : boundTenants.isError || !boundTenants.data ? (
+            <EmptyState
+              title={t('common.loadFailed')}
+              action={
+                <Button type="button" variant="outline" disabled={boundTenants.isFetching} onClick={() => void boundTenants.refetch()}>
+                  {t('common.retry')}
+                </Button>
+              }
+            />
+          ) : boundTenants.data.list.length === 0 ? (
+            <EmptyState title={t('plugin_tenant.tenantPkg.boundEmpty')} />
+          ) : (
+            <div className="divide-y divide-border rounded-lg border border-border">
+              {boundTenants.data.list.map((r) => (
+                <div key={r.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2.5 text-sm">
+                  <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={r.name}>
+                    {r.name}
+                  </span>
+                  <span className="num w-40 shrink-0 truncate text-muted-foreground" title={r.domain}>
+                    {r.domain}
+                  </span>
+                  <div className="w-20 shrink-0">
+                    <DictTag dict="tenant_status" value={r.status} />
+                  </div>
+                  <span className="num w-28 shrink-0 text-end text-muted-foreground">
+                    {new Date(r.expireAt).toLocaleDateString(i18n.language)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+          {boundTenants.data && boundTenants.data.total > tenantPageSize ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-muted-foreground">
+                {t('plugin_tenant.tenantPkg.pageInfo', {
+                  page: tenantPage,
+                  totalPages: Math.max(1, Math.ceil(boundTenants.data.total / tenantPageSize)),
+                  total: boundTenants.data.total,
+                })}
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={tenantPage <= 1 || boundTenants.isFetching}
+                  onClick={() => setTenantPage((p) => p - 1)}
+                >
+                  <ChevronLeft className="size-4" aria-hidden="true" />
+                  {t('common.prev')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={tenantPage * tenantPageSize >= boundTenants.data.total || boundTenants.isFetching}
+                  onClick={() => setTenantPage((p) => p + 1)}
+                >
+                  {t('common.next')}
+                  <ChevronRight className="size-4" aria-hidden="true" />
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
       </ResponsiveDialog>
     </PageContainer>
   )

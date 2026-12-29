@@ -28,7 +28,7 @@ type module struct{}
 
 func (*module) Name() string { return "tenant" }
 
-func (m *module) Start(_ context.Context, d *core.Deps) error {
+func (m *module) Start(ctx context.Context, d *core.Deps) error {
 	for _, lang := range []string{"zh-CN", "en-US"} {
 		raw, err := backendLocales.ReadFile("locales/" + lang + ".yaml")
 		if err != nil {
@@ -44,7 +44,12 @@ func (m *module) Start(_ context.Context, d *core.Deps) error {
 	if err := migrateLegacy(d.DB); err != nil {
 		return err
 	}
-	return seedPackages(d.DB)
+	if err := seedPackages(d.DB); err != nil {
+		return err
+	}
+	// 每日后台运维（用量快照/到期同步/历史清理）；Start 的 ctx 在插件停止时取消。
+	go svc.MaintenanceLoop(ctx)
+	return nil
 }
 
 func newService(d *core.Deps) *Service {
@@ -60,6 +65,10 @@ func newService(d *core.Deps) *Service {
 	}
 	svc := NewServiceWithIsolation(d.DB, tables, d.Config.Database.Isolation)
 	svc.auth = d.Auth
+	svc.cache = d.Cache
+	if loc, err := time.LoadLocation(d.Config.App.Timezone); err == nil && loc != nil {
+		svc.aiLoc = loc // 与 AI 网关的站点时区一致
+	}
 	svc.sessions = session.Shared(d.Cache, d.Config.Auth.RefreshTTL)
 	return svc
 }
@@ -73,6 +82,7 @@ func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 	p.GET("/options", core.Perm("tenant:list"), h.PackageOptions)
 	p.GET("", core.Perm("tenant:pkgList"), h.ListPackages)
 	p.GET("/:id", core.Perm("tenant:pkgList"), h.GetPackage)
+	p.GET("/:id/tenants", core.Perm("tenant:list"), h.PackageTenants) // 套餐下已绑定租户
 	p.POST("", core.Perm("tenant:pkgCreate"), d.OperLogMiddleware("tenant", "create"), h.CreatePackage)
 	p.PUT("/:id", core.Perm("tenant:pkgUpdate"), d.OperLogMiddleware("tenant", "update"), h.UpdatePackage)
 	p.DELETE("/:id", core.Perm("tenant:pkgDelete"), d.OperLogMiddleware("tenant", "delete"), h.DeletePackage)
@@ -80,6 +90,7 @@ func (m *module) Register(r *gin.RouterGroup, d *core.Deps) {
 
 	t := r.Group("/plugins/tenant/tenants", middleware.RequireSuper())
 	t.GET("", core.Perm("tenant:list"), h.ListTenants)
+	t.GET("/usage", core.Perm("tenant:list"), h.Usages) // 固定路径先于 /:id/usage
 	t.GET("/:id/usage", core.Perm("tenant:list"), h.Usage)
 	t.GET("/:id", core.Perm("tenant:list"), h.GetTenant)
 	t.POST("", core.Perm("tenant:create"), d.OperLogMiddleware("tenant", "create"), h.CreateTenant)

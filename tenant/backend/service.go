@@ -4,18 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
 
 	"nexadmin/core"
 	"nexadmin/core/auth"
+	"nexadmin/core/cache"
 	"nexadmin/core/config"
 	"nexadmin/core/response"
 	ctenant "nexadmin/core/tenant"
-	"nexadmin/pkg/session"
 	"nexadmin/pkg/idgen"
+	"nexadmin/pkg/session"
 )
 
 // Service 封装租户与套餐的数据访问与业务规则。
@@ -26,6 +29,12 @@ type Service struct {
 	isolatedIDs    map[idgen.ID]struct{}
 	auth           *auth.Service
 	sessions       *session.Store
+	// cache 与 aiLoc 只用于读取 AI 今日调用计数（与 core/ai/quota.go 的 key 和站点时区一致）。
+	cache cache.Cache
+	aiLoc *time.Location
+	// maintMu / maintDay 做本实例每日维护的 UTC 日期去重。
+	maintMu  sync.Mutex
+	maintDay string
 }
 
 // NewService 创建服务。
@@ -120,7 +129,44 @@ func (s *Service) ListPackages(ctx context.Context, q ListQuery, page, size int)
 		"max_users":      "max_users",
 		"max_storage_mb": "max_storage_mb",
 	}, "created_at")).Offset((page - 1) * size).Limit(size).Find(&list).Error
-	return list, total, err
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := s.fillPackageTenantCounts(ctx, list); err != nil {
+		return nil, 0, err
+	}
+	return list, total, nil
+}
+
+// fillPackageTenantCounts 按套餐 ID 一次性分组统计 plg_tenant 中的绑定租户数并回填。
+// list 为空或 IDs 为空时不发 SQL；计数为 0 的套餐对应 map 缺失，回填零值即可。
+func (s *Service) fillPackageTenantCounts(ctx context.Context, list []Package) error {
+	if len(list) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(list))
+	for _, p := range list {
+		ids = append(ids, int64(p.ID))
+	}
+	var rows []struct {
+		PackageID int64 `gorm:"column:package_id"`
+		Count     int64 `gorm:"column:cnt"`
+	}
+	err := s.db.WithContext(ctx).Model(&Tenant{}).
+		Select("package_id, COUNT(*) AS cnt").
+		Where("package_id IN ?", ids).
+		Group("package_id").Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	counts := make(map[int64]int64, len(rows))
+	for _, r := range rows {
+		counts[r.PackageID] = r.Count
+	}
+	for i := range list {
+		list[i].TenantCount = counts[int64(list[i].ID)]
+	}
+	return nil
 }
 
 // PackageOptions 返回套餐下拉项（可按名称搜索）。
@@ -153,7 +199,11 @@ func (s *Service) GetPackage(ctx context.Context, id idgen.ID) (*Package, error)
 		}
 		return nil, err
 	}
-	return &p, nil
+	list := []Package{p}
+	if err := s.fillPackageTenantCounts(ctx, list); err != nil {
+		return nil, err
+	}
+	return &list[0], nil
 }
 
 // checkPackageMenus 校验套餐菜单约束：非“不限制菜单”时必须至少勾选一个菜单，避免误清空导致全量放行。
@@ -186,12 +236,66 @@ func (s *Service) CreatePackage(ctx context.Context, in PackageInput) (*Package,
 	return p, s.db.WithContext(ctx).Create(p).Error
 }
 
+// limitTightened 报告有效额度是否从 before 收紧到 after（0 = 不限，最大）。
+func limitTightened(before, after int) bool {
+	return after > 0 && (before == 0 || after < before)
+}
+
+func limitTightened64(before, after int64) bool {
+	return after > 0 && (before == 0 || after < before)
+}
+
+type effectiveQuota struct {
+	maxUsers     int
+	maxRoles     int
+	maxStorageMB int64
+}
+
+// quotaDowngradeExceeded 报告有效额度被收紧后，当前用量是否超过新额度。
+// before/after 已由 effectiveLimits 计入租户级覆盖，因此有覆盖的维度前后一致、自动不受套餐下调影响。
+func quotaDowngradeExceeded(before, after effectiveQuota, users, roles, bytes int64) bool {
+	return (limitTightened(before.maxUsers, after.maxUsers) && users > int64(after.maxUsers)) ||
+		(limitTightened(before.maxRoles, after.maxRoles) && roles > int64(after.maxRoles)) ||
+		(limitTightened64(before.maxStorageMB, after.maxStorageMB) &&
+			after.maxStorageMB <= math.MaxInt64/(1024*1024) && bytes > after.maxStorageMB*1024*1024)
+}
+
+// checkPackageTenantLimits 校验套餐额度下调不会让绑定租户当前用量超过新的有效额度。
+// 复用 effectiveLimits（租户覆盖优先）与 usageCounts（与 UpdateTenant 同口径）；
+// 菜单收窄只影响权限，不涉及用量校验。
+func (s *Service) checkPackageTenantLimits(ctx context.Context, oldPkg, newPkg *Package) error {
+	var tenants []Tenant
+	err := s.db.WithContext(ctx).Select("id", "max_users", "max_roles", "max_storage_mb").
+		Where("package_id = ?", int64(newPkg.ID)).Find(&tenants).Error
+	if err != nil {
+		return err
+	}
+	for _, t := range tenants {
+		bu, br, bs := effectiveLimits(&t, oldPkg)
+		au, ar, as := effectiveLimits(&t, newPkg)
+		before := effectiveQuota{bu, br, bs}
+		after := effectiveQuota{au, ar, as}
+		if !limitTightened(bu, au) && !limitTightened(br, ar) && !limitTightened64(bs, as) {
+			continue // 无有效额度收紧，省掉用量查询
+		}
+		users, roles, bytes, err := s.usageCounts(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if quotaDowngradeExceeded(before, after, users, roles, bytes) {
+			return conflict("tenant.package_downgrade_exceeded")
+		}
+	}
+	return nil
+}
+
 // UpdatePackage 修改套餐。
 func (s *Service) UpdatePackage(ctx context.Context, id idgen.ID, in PackageInput) (*Package, error) {
 	if err := checkPackageMenus(in); err != nil {
 		return nil, err
 	}
-	if _, err := s.GetPackage(ctx, id); err != nil {
+	oldPkg, err := s.GetPackage(ctx, id)
+	if err != nil {
 		return nil, err
 	}
 	name := strings.TrimSpace(in.Name)
@@ -206,7 +310,19 @@ func (s *Service) UpdatePackage(ctx context.Context, id idgen.ID, in PackageInpu
 	if menus == nil {
 		menus = IDList{}
 	}
-	err := s.db.WithContext(ctx).Model(&Package{}).Where("id = ?", int64(id)).Updates(map[string]any{
+	// 校验额度下调前先构造候选套餐，失败时保持原状且不失效缓存。
+	candidate := *oldPkg
+	candidate.Name = name
+	candidate.MenuIDs = menus
+	candidate.MenuUnrestricted = in.MenuUnrestricted
+	candidate.MaxUsers, candidate.MaxRoles, candidate.MaxStorageMb = in.MaxUsers, in.MaxRoles, in.MaxStorageMb
+	candidate.AiDailyQuota = in.AiDailyQuota
+	candidate.Status = statusOr(in.Status, "1")
+	candidate.Remark = in.Remark
+	if err := s.checkPackageTenantLimits(ctx, oldPkg, &candidate); err != nil {
+		return nil, err
+	}
+	err = s.db.WithContext(ctx).Model(&Package{}).Where("id = ?", int64(id)).Updates(map[string]any{
 		"name": name, "menu_ids": menus, "menu_unrestricted": in.MenuUnrestricted,
 		"max_users": in.MaxUsers, "max_roles": in.MaxRoles, "max_storage_mb": in.MaxStorageMb,
 		"ai_daily_quota": in.AiDailyQuota, "status": statusOr(in.Status, "1"), "remark": in.Remark,
@@ -270,6 +386,14 @@ func (s *Service) ListTenants(ctx context.Context, q ListQuery, page, size int) 
 		"created_at": "created_at",
 	}, "created_at")).Offset((page - 1) * size).Limit(size).Find(&list).Error
 	return list, total, err
+}
+
+// ListTenantsByPackage 分页查询绑定指定套餐的租户；复用 ListTenants 的 packageId 过滤与排序白名单。
+func (s *Service) ListTenantsByPackage(ctx context.Context, id idgen.ID, page, size int) ([]Tenant, int64, error) {
+	if id <= 0 {
+		return []Tenant{}, 0, nil
+	}
+	return s.ListTenants(ctx, ListQuery{PackageID: id.String()}, page, size)
 }
 
 // GetTenant 读取单个租户。

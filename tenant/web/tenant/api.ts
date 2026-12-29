@@ -65,6 +65,8 @@ export interface TenantUsage {
   maxRoles: number
   expireAt: string
   daysLeft: number
+  /** 当日 AI 调用次数（缓存未命中/不可用时为 0） */
+  aiUsedToday: number
 }
 
 /** 租户列表查询：keyword/status/packageId，后端 ListQuery 逐项对应 */
@@ -82,10 +84,22 @@ export function useTenants(query: TenantListQuery) {
   })
 }
 
-export function useTenantUsage(id: string) {
+export function useTenantUsage(id: string, enabled = true) {
   return useQuery({
     queryKey: [...KEY, 'usage', id],
     queryFn: () => api.get<TenantUsage>(`/plugins/tenant/tenants/${id}/usage`, undefined, { silent: true }),
+    enabled,
+    staleTime: 30 * 1000,
+  })
+}
+
+/** 批量用量：一次请求换取整页租户用量，替代逐行单查（N+1）。ids 为空时不发请求 */
+export function useTenantUsages(ids: string[]) {
+  const key = ids.join(',')
+  return useQuery({
+    queryKey: [...KEY, 'usages', key],
+    queryFn: () => api.get<Record<string, TenantUsage>>('/plugins/tenant/tenants/usage', { ids: key }, { silent: true }),
+    enabled: ids.length > 0,
     staleTime: 30 * 1000,
   })
 }

@@ -116,6 +116,148 @@ func (s *Service) Usage(ctx context.Context, id idgen.ID) (*Usage, error) {
 		StorageMB: (cached + 1<<20 - 1) >> 20, // 向上取整：有文件就不显示 0
 	}
 	out.DaysLeft, _ = info.DaysLeft(time.Now())
+	out.AiUsedToday = s.aiUsedToday(ctx, id)
+	return out, nil
+}
+
+// Usages 批量返回一组租户的用量与有效额度，供列表页一次请求换取整页用量，避免逐行 N+1。
+// 返回 map 只包含实际存在的租户；已用存储仍走 StorageMeter 与单条 Usage 保持同口径。
+func (s *Service) Usages(ctx context.Context, ids []idgen.ID) (map[idgen.ID]Usage, error) {
+	out := map[idgen.ID]Usage{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	raw := toInt64(ids)
+	db := s.db.WithContext(ctx)
+
+	var tenants []Tenant
+	if err := db.Where("id IN ?", raw).Find(&tenants).Error; err != nil {
+		return nil, err
+	}
+	if len(tenants) == 0 {
+		return out, nil
+	}
+	pkgIDs := make([]int64, 0, len(tenants))
+	tenantIDs := make([]int64, 0, len(tenants))
+	for _, t := range tenants {
+		tenantIDs = append(tenantIDs, int64(t.ID))
+		if t.PackageID != 0 {
+			pkgIDs = append(pkgIDs, int64(t.PackageID))
+		}
+	}
+	pkgs := map[idgen.ID]Package{}
+	if len(pkgIDs) > 0 {
+		var rows []Package
+		if err := db.Where("id IN ?", pkgIDs).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+		for _, p := range rows {
+			pkgs[p.ID] = p
+		}
+	}
+	cfgs := map[string]int{}
+	var cfgRows []struct {
+		Key   string `gorm:"column:config_key"`
+		Value string `gorm:"column:config_value"`
+	}
+	if err := db.Table("sys_config").Select("config_key, config_value").
+		Where("config_key IN ?", []string{cfgGraceDays, cfgWarnDays}).Scan(&cfgRows).Error; err == nil {
+		for _, r := range cfgRows {
+			if n, err := strconv.Atoi(strings.TrimSpace(r.Value)); err == nil && n >= 0 {
+				cfgs[r.Key] = n
+			}
+		}
+	}
+
+	users, roles, err := s.bulkCounts(ctx, tenantIDs)
+	if err != nil {
+		return nil, err
+	}
+	bytes, err := s.bulkStorageBytes(ctx, tenantIDs)
+	if err != nil {
+		return nil, err
+	}
+	grace, warn := defaultGraceDays, defaultWarnDays
+	if v, ok := cfgs[cfgGraceDays]; ok {
+		grace = v
+	}
+	if v, ok := cfgs[cfgWarnDays]; ok {
+		warn = v
+	}
+	now := time.Now()
+	for i := range tenants {
+		t := &tenants[i]
+		p := pkgs[t.PackageID]
+		info := &ctenant.Info{
+			ID: t.ID, Name: t.Name, Status: t.Status, ExpireAt: t.ExpireAt,
+			GraceDays: grace, WarnDays: warn,
+		}
+		info.MaxUsers, info.MaxRoles, info.MaxStorageMB = effectiveLimits(t, &p)
+		cached, err := ctenant.StorageMeter.Get(t.ID, func() (int64, error) { return bytes[t.ID], nil })
+		if err != nil {
+			return nil, err
+		}
+		u := Usage{
+			Users: users[t.ID], Roles: roles[t.ID],
+			MaxUsers: info.MaxUsers, MaxRoles: info.MaxRoles, MaxStorageMB: info.MaxStorageMB,
+			StorageMB: (cached + 1<<20 - 1) >> 20, ExpireAt: info.ExpireAt,
+			AiUsedToday: s.aiUsedToday(ctx, t.ID),
+		}
+		u.DaysLeft, _ = info.DaysLeft(now)
+		out[t.ID] = u
+	}
+	return out, nil
+}
+
+// bulkCounts 一次聚合查询多个租户的用户数与角色数，替代逐租户 Count。
+func (s *Service) bulkCounts(ctx context.Context, tenantIDs []int64) (map[idgen.ID]int64, map[idgen.ID]int64, error) {
+	db := s.db.WithContext(ctx)
+	var userRows []struct {
+		TenantID int64 `gorm:"column:tenant_id"`
+		N        int64 `gorm:"column:n"`
+	}
+	if err := db.Table("sys_user").Select("tenant_id, COUNT(*) AS n").
+		Where("tenant_id IN ? AND deleted_at IS NULL", tenantIDs).Group("tenant_id").Scan(&userRows).Error; err != nil {
+		return nil, nil, err
+	}
+	users := make(map[idgen.ID]int64, len(userRows))
+	for _, r := range userRows {
+		users[idgen.ID(r.TenantID)] = r.N
+	}
+	var roleRows []struct {
+		TenantID int64 `gorm:"column:tenant_id"`
+		N        int64 `gorm:"column:n"`
+	}
+	if err := db.Table("sys_role").Select("tenant_id, COUNT(*) AS n").
+		Where("tenant_id IN ?", tenantIDs).Group("tenant_id").Scan(&roleRows).Error; err != nil {
+		return nil, nil, err
+	}
+	roles := make(map[idgen.ID]int64, len(roleRows))
+	for _, r := range roleRows {
+		roles[idgen.ID(r.TenantID)] = r.N
+	}
+	return users, roles, nil
+}
+
+// bulkStorageBytes 一次聚合查询多个租户的文件字节数；文件模块未启用时按 0 处理。
+func (s *Service) bulkStorageBytes(ctx context.Context, tenantIDs []int64) (map[idgen.ID]int64, error) {
+	var rows []struct {
+		TenantID int64 `gorm:"column:tenant_id"`
+		N        int64 `gorm:"column:n"`
+	}
+	err := s.db.WithContext(ctx).Table("sys_file").Select("tenant_id, COALESCE(SUM(size), 0) AS n").
+		Where("tenant_id IN ? AND storage_path <> ''", tenantIDs).Group("tenant_id").Scan(&rows).Error
+	if err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "doesn't exist") || strings.Contains(msg, "does not exist") || strings.Contains(msg, "no such table") {
+			return map[idgen.ID]int64{}, nil
+		}
+		return nil, err
+	}
+	out := make(map[idgen.ID]int64, len(rows))
+	for _, r := range rows {
+		out[idgen.ID(r.TenantID)] = r.N
+	}
 	return out, nil
 }
 

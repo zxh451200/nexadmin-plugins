@@ -7,6 +7,8 @@ import type { Page, PageQuery } from '@/framework/request/types'
 export interface TenantPackageRow {
   id: string
   name: string
+  /** 绑定该套餐的租户数（后端列表/详情回填，不落库） */
+  tenantCount: number
   /** true = 不限制菜单（忽略 menuIds），false = 仅允许 menuIds 中的菜单 */
   menuUnrestricted: boolean
   menuIds: string[]
@@ -23,7 +25,7 @@ export interface TenantPackageRow {
   createdAt: string
 }
 
-export type TenantPackageInput = Omit<TenantPackageRow, 'id' | 'createdAt'>
+export type TenantPackageInput = Omit<TenantPackageRow, 'id' | 'createdAt' | 'tenantCount'>
 
 interface MenuNodeDto {
   id: string
@@ -35,6 +37,15 @@ export interface MenuOption {
   id: string
   label: string
   children?: MenuOption[]
+}
+
+/** GET /tenant-packages/:id/tenants 列表项 */
+export interface PackageTenantRow {
+  id: string
+  name: string
+  domain: string
+  status: string
+  expireAt: string
 }
 
 const KEY = ['tenantPkg'] as const
@@ -58,6 +69,16 @@ export function useTenantPackages(query: PageQuery) {
   })
 }
 
+/** GET /tenant-packages/:id/tenants?page=1&pageSize=10：查看套餐绑定的租户 */
+export function usePackageTenants(id: string | null, page: number, pageSize: number) {
+  return useQuery({
+    queryKey: [...KEY, 'tenants', id, page, pageSize],
+    queryFn: () => api.get<Page<PackageTenantRow>>(`/plugins/tenant/tenant-packages/${id}/tenants`, { page, pageSize }),
+    enabled: !!id,
+    placeholderData: keepPreviousData,
+  })
+}
+
 export function useSaveTenantPackage() {
   const invalidate = useInvalidate()
   return useMutation({
@@ -77,7 +98,7 @@ export function useDeleteTenantPackages() {
 
 /** 菜单树（标题为 i18n key 时翻译），供 TreeSelect 使用 */
 export function useMenuOptions() {
-  const { t, i18n } = useTranslation()
+  const { i18n } = useTranslation()
   return useQuery({
     queryKey: [...KEY, 'menus', i18n.language],
     queryFn: () => api.get<MenuNodeDto[]>('/menus/tree'),
