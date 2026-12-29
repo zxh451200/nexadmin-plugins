@@ -61,8 +61,8 @@ func (a *authenticator) Authenticate(_ context.Context, username, password strin
 	if usernameAttr == "" {
 		usernameAttr = username
 	}
+	// ProviderKey 留空:框架按登录方式名 "ldap" 绑定,旧框架与新框架都接受。
 	return &auth.ExternalIdentity{
-		ProviderKey:   "ldap",
 		Subject:       userDN,
 		Username:      usernameAttr,
 		Email:         firstAttr(entry, cfg.AttrEmail),

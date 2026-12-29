@@ -29,8 +29,11 @@ type logger interface {
 func NewService(db *gorm.DB, log logger) *Service { return &Service{db: db, log: log} }
 
 // LdapConfig 是 LDAP 平台级配置(单行,id=1)。密码经 core/secret 加密落库。
+// 主键与时间列直接声明在这里:匿名嵌入未导出类型会被 GORM 忽略,导致 Save 认不出主键。
 type LdapConfig struct {
-	databaseID
+	ID            uint64 `gorm:"primaryKey;autoIncrement:false"`
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 	Enabled       bool   `gorm:"column:enabled" json:"enabled"`
 	Host          string `gorm:"column:host" json:"host"`
 	Port          int    `gorm:"column:port" json:"port"`
@@ -51,13 +54,6 @@ type LdapConfig struct {
 	CACert string `gorm:"column:ca_cert;type:text" json:"caCert"`
 	// BindPasswordPlain 是运行时解密结果,永不落库、永不序列化。
 	BindPasswordPlain string `gorm:"-" json:"-"`
-}
-
-// databaseID 是平台级单行配置的最小主键集(不引入 TenantModel)。
-type databaseID struct {
-	ID        uint64 `gorm:"primaryKey;autoIncrement:false"`
-	CreatedAt time.Time
-	UpdatedAt time.Time
 }
 
 func (LdapConfig) TableName() string { return "plg_ldap_config" }

@@ -9,11 +9,40 @@ import (
 	"encoding/pem"
 	"math/big"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-ldap/ldap/v3"
+	"gorm.io/gorm/schema"
 )
+
+func TestLDAPConfigSchemaKeepsPrimaryKey(t *testing.T) {
+	s, err := schema.Parse(&LdapConfig{}, &sync.Map{}, schema.NamingStrategy{})
+	if err != nil {
+		t.Fatalf("parse LdapConfig schema: %v", err)
+	}
+	if s.Table != "plg_ldap_config" {
+		t.Fatalf("TableName = %q", s.Table)
+	}
+	if s.PrioritizedPrimaryField == nil || s.PrioritizedPrimaryField.DBName != "id" {
+		t.Fatalf("primary key not recognized: %+v", s.PrioritizedPrimaryField)
+	}
+	for _, col := range []string{"id", "created_at", "updated_at"} {
+		if !hasDBField(s, col) {
+			t.Errorf("LdapConfig schema missing column %q", col)
+		}
+	}
+}
+
+func hasDBField(s *schema.Schema, dbName string) bool {
+	for _, f := range s.Fields {
+		if f.DBName == dbName {
+			return true
+		}
+	}
+	return false
+}
 
 func testCACertPEM(t *testing.T) string {
 	t.Helper()
