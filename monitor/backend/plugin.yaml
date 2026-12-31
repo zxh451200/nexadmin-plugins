@@ -1,6 +1,6 @@
 id: monitor
 name: 运维监控
-version: 1.0.0
+version: 1.0.1
 description: 服务器 / 缓存 / 接口监控与前端错误上报：CPU、内存、磁盘、Redis 命中率、QPS、慢 SQL 与历史趋势；仅平台调用方可见。
 author: NexAdmin
 edition: free
